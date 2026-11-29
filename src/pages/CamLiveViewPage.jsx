@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
-import { getCam } from '../api/cams'
+import { getCam, isUfanetCamera } from '../api/cams'
 import { useToast } from '../context/ToastContext'
 import { useAuth } from '../context/AuthContext'
 import Button from '../components/Button'
@@ -9,7 +9,6 @@ import VideoStreamUniversal from '../components/cams/VideoStreamUniversal'
 import PTZControl from '../components/cams/PTZControl'
 import ShareLinkDialog from '../components/cams/ShareLinkDialog'
 import { useIsMobile } from '../hooks/useIsMobile'
-import { colors } from '../styles/tokens'
 import { useLoadGate } from '../hooks/useLoadGate'
 import PageLoader from '../components/PageLoader'
 
@@ -53,6 +52,8 @@ export default function CamLiveViewPage() {
   if (gate.busy) return <PageLoader gate={gate} />
   if (!cam || String(cam.id) !== String(id)) return null
   const canShare = role === 'admin' || (uid != null && String(cam.owner) === String(uid))
+  const isUfanet = isUfanetCamera(cam)
+  const hasPtz = !isUfanet && !!cam.control_protocol
 
   return (
     <div>
@@ -67,19 +68,20 @@ export default function CamLiveViewPage() {
         }}
       >
         <h1 style={{ fontSize: 20, wordBreak: 'break-all' }}>
-          {cam.name || `${cam.address}:${cam.port}${cam.path || ''}`}
+          {cam.name || (cam.address && !isUfanet ? `${cam.address}:${cam.port}${cam.path || ''}` : `Камера #${cam.id}`)}
         </h1>
-        <div style={{ display: 'flex', gap: 12 }}>
+        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
           {canShare && <Button onClick={() => setSharing(true)}>Поделиться</Button>}
+          {!isUfanet && <Button to={`/cams/${cam.id}/recordings${cam.record === 1 ? '' : '?archive=cloud'}`}>Архив записей</Button>}
           <Button onClick={() => navigate(`/cams/${cam.id}`)}>← к камере</Button>
         </div>
       </div>
 
       <div style={{ display: 'grid', gap: 24 }}>
         <VideoStreamUniversal camId={cam.id}>
-          {!isMobile && cam.control_protocol && <PTZControl camId={cam.id} onUnsupported={() => setPtzUnsupported(true)} />}
+          {!isMobile && hasPtz && <PTZControl camId={cam.id} onUnsupported={() => setPtzUnsupported(true)} />}
         </VideoStreamUniversal>
-        {isMobile && cam.control_protocol && !ptzUnsupported && (
+        {isMobile && hasPtz && !ptzUnsupported && (
           <DashCard>
             <PTZControl camId={cam.id} onUnsupported={() => setPtzUnsupported(true)} />
           </DashCard>

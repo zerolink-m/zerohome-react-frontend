@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext'
 import { listCams } from '../api/cams'
 import { listSwitches } from '../api/switches'
 import { listConnections } from '../api/connections'
+import { CONNECTION_PROVIDERS } from '../components/connections/ConnectionCredentials'
 import CamCard from '../components/cams/CamCard'
 import SwitchCard from '../components/switches/SwitchCard'
 import ConnectionCard from '../components/connections/ConnectionCard'
@@ -19,6 +20,7 @@ const SWITCH_ADD_OPTIONS = [
   { label: 'Пользовательский HTTP', protoKey: 'custom' },
 ]
 
+const CONNECTION_ADD_OPTIONS = CONNECTION_PROVIDERS.map(({ label, value }) => ({ label, protoKey: value }))
 const SECTION_IDS = ['cams', 'switches', 'connections']
 
 export default function DashboardPage() {
@@ -65,7 +67,10 @@ export default function DashboardPage() {
 
   return (
     <div>
-      <h1 style={{ fontSize: 20, marginBottom: 24 }}>Устройства</h1>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 24 }}>
+        <h1 style={{ fontSize: 20, margin: 0 }}>Устройства</h1>
+        <Button to="/bulk" small style={{ minHeight: 44 }}>Массовые операции</Button>
+      </div>
 
       <DeviceSection
         key={`cams-${refreshKey}`}
@@ -129,6 +134,7 @@ export default function DashboardPage() {
         createTo="/connections/new"
         createText="+ Добавить соединение"
         emptyText="Соединений нет"
+        addOptions={CONNECTION_ADD_OPTIONS}
         iconSrc="/static-a-content/icons/connections.svg"
         forceOpen={forceOpen === 'connections'}
       />

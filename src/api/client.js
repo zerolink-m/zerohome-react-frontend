@@ -25,18 +25,17 @@ function isEnvelope(j) {
 }
 
 // Запрос на текущий хост с одним фолбэком на основной.
-// Фолбэк: сетевая ошибка / таймаут / 502-504 / (expectJson) ответ не конверт API.
-// Небезопасные методы (POST/PUT/PATCH/DELETE) повторяются только при сетевой ошибке до ответа
-// (не при нашем таймауте: запрос мог дойти) и при 502/503/504 прокси; любые другие ответы не повторяются.
-// opts.idempotent=true разрешает повтор при таймауте. Возвращает { res, json } (json — null, если не разобран).
-async function hostFetch(path, init, { expectJson = true, idempotent = false, noFallback = false } = {}) {
+// Повторяем только безопасные запросы. Сетевой сбой или ответ прокси не
+// гарантируют, что сервер не успел применить мутацию.
+async function hostFetch(path, init, { expectJson = true } = {}) {
   const method = (init.method || 'GET').toUpperCase()
-  const safe = idempotent || SAFE_METHODS.has(method)
+  const safe = SAFE_METHODS.has(method)
   const base = getBaseUrl()
-  const parse = async (res) => {
-    if (!expectJson) return null
-    try { return await res.json() } catch { return null }
+  const parseEnvelope = async (res) => {
+    const json = await res.json().catch(() => null)
+    return isEnvelope(json) ? json : null
   }
+  const parse = (res) => expectJson ? parseEnvelope(res) : null
   if (!HOST_SWITCH_ENABLED || base === MAIN_BASE_URL) {
     const res = await apiFetch(`${base}${path}`, init)
     return { res, json: await parse(res) }
@@ -56,17 +55,18 @@ async function hostFetch(path, init, { expectJson = true, idempotent = false, no
   } catch (e) {
     clearTimeout(timer)
     const timedOut = e?.name === 'AbortError'
-    if ((timedOut && !safe) || noFallback) {
-      markWsUnhealthy(`${method} ${path.split('?')[0]}: таймаут, повтор не делаем (небезопасный метод)`)
-      throw e
-    }
-    return fallback(timedOut ? `таймаут ${WS_HOST_TIMEOUT_MS}ms` : `сетевая ошибка (${e?.message || e})`)
+    const reason = timedOut ? `таймаут ${WS_HOST_TIMEOUT_MS}ms` : 'сетевая ошибка'
+    if (safe) return fallback(reason)
+    markWsUnhealthy(`${method} ${path.split('?')[0]}: ${reason} (повтор не делаем)`)
+    throw e
   }
   clearTimeout(timer)
-  if (PROXY_FAIL.has(res.status) && !noFallback) return fallback(`HTTP ${res.status}`)
-  if (!expectJson) return { res, json: null }
-  const json = await parse(res.clone())
-  if (!isEnvelope(json)) {
+  // HTTP 502 может быть ответом самого API (361/363), а не прокси.
+  const json = expectJson || PROXY_FAIL.has(res.status)
+    ? await parseEnvelope(expectJson ? res : res.clone())
+    : null
+  const invalidResponse = !json && (expectJson || PROXY_FAIL.has(res.status))
+  if (invalidResponse) {
     if (safe) return fallback(`HTTP ${res.status}, ответ не JSON-конверт`)
     markWsUnhealthy(`${method} ${path.split('?')[0]}: HTTP ${res.status}, ответ не JSON-конверт (повтор не делаем)`)
   }
@@ -74,14 +74,21 @@ async function hostFetch(path, init, { expectJson = true, idempotent = false, no
 }
 
 export class ApiError extends Error {
-  constructor(code, message, httpStatus, retryAfter, details) {
+  constructor(code, message, httpStatus, retryAfter, details, data, metadata) {
     super(message || 'Ошибка запроса')
     this.code = code
     this.httpStatus = httpStatus
     this.retryAfter = retryAfter
-    // Error object из конверта: { error, fields, query, path, headers, hint, docs }
-    this.details = details || null
+    this.details = details ?? null
+    this.data = data ?? null
+    this.metadata = metadata ?? null
   }
+}
+
+function responseError(res, json) {
+  const code = json?.code ?? CODES.SERVER_ERROR
+  const retryAfter = isRateLimited(code) ? Number(res.headers.get('Retry-After')) || null : null
+  return new ApiError(code, envelopeMessage(json), res.status, retryAfter, json?.error, json?.data, json?.metadata)
 }
 
 // Текст ошибки из конверта: error.error → code_detail. Опираться нужно на code, текст — для пользователя.
@@ -100,15 +107,30 @@ export function omitNull(obj) {
 // Оборачивает тело в Request object: { data: { <key>: body } }.
 export function wrapBody(key, body, options) {
   const req = { data: { [key]: body } }
-  if (options) req.options = options
+  if (options !== undefined) req.options = options
   return req
 }
 
+export function optionalWriteBody(options) {
+  return options == null ? undefined : { data: {}, options }
+}
+
+const actionErrorMessages = {
+  [CODES.INVITATION_ALREADY_EXISTS]: 'Этот адрес уже приглашён к устройству.',
+  [CODES.INVITATION_OWNER_FORBIDDEN]: 'Владелец уже имеет доступ к устройству.',
+  [CODES.CONNECTION_DISABLED]: 'Включите соединение перед синхронизацией.',
+  [CODES.IMPORTED_CAMERA_READ_ONLY]: 'Камера управляется через соединение. Её нельзя редактировать отдельно.',
+  [CODES.IMPORTED_CAMERA_DELETE_VIA_CONNECTION]: 'Импортированную камеру можно удалить только вместе с соединением.',
+  [CODES.ONVIF_CAMERA_AUTH_REJECTED]: 'Камера отклонила авторизацию ONVIF. Проверьте учётные данные ONVIF.',
+  [CODES.ONVIF_CAMERA_TIMEOUT]: 'Камера не ответила по ONVIF. Проверьте соединение и повторите позже.',
+}
+
 export function describeApiError(e) {
-  if (e instanceof ApiError && isRateLimited(e.code) && e.retryAfter) {
-    return `Слишком много запросов, попробуйте через ${e.retryAfter} сек.`
+  if (e instanceof ApiError) {
+    if (isRateLimited(e.code) && e.retryAfter) return `Слишком много запросов, попробуйте через ${e.retryAfter} сек.`
+    if (actionErrorMessages[e.code]) return actionErrorMessages[e.code]
   }
-  return e.message
+  return e?.message || 'Не удалось выполнить запрос.'
 }
 
 let refreshPromise = null
@@ -136,10 +158,10 @@ async function runExchange() {
       reportStage({ stage })
       const { res, json } = await hostFetch('/auth/new-refresh', {
         method: 'POST', headers: { Authorization: `Bearer ${legacy}`, 'x-pwa': getPWAHeader() },
-      }, { noFallback: true }) // не повторяем POST: обмен мог уже состояться
+      })
       stage = 2
       reportStage({ stage })
-      if (!json || !isSuccess(json.code)) {
+      if (!json || !res.ok || json.code !== CODES.TOKEN_REFRESHED) {
         if (getAccessToken()) return getAccessToken() // другая вкладка победила гонку
         const code = json?.code ?? CODES.SERVER_ERROR
         if (code === CODES.TOKEN_ERROR && !navigator.locks?.request) {
@@ -156,7 +178,7 @@ async function runExchange() {
           if (getAccessToken()) return getAccessToken()
         }
         if (json && (isSessionDead(code) || res.status === 401)) clear()
-        throw new ApiError(code, envelopeMessage(json), res.status, null, json?.error)
+        throw responseError(res, json)
       }
       if (typeof json.data?.token !== 'string') throw new ApiError(CODES.SERVER_ERROR, 'Сервер не вернул токен сессии', res.status)
       // UID — только неподтверждённая подсказка до GET /users/{id}; роль из JWT не используем.
@@ -272,7 +294,7 @@ export async function request(path, { method = 'GET', body, auth = true, allowNo
     net.end()
   }
 
-  if (!isSuccess(json.code)) {
+  if (!res.ok || !isSuccess(json.code)) {
     // Bearer нельзя обновить. Только прямой отказ авторизации отзывает локальный вход;
     // при параллельном входе другой вкладки повторяем один раз с её новым bearer.
     if (auth && !bearer && res.status === 401 && isSessionDead(json.code)) {
@@ -283,8 +305,7 @@ export async function request(path, { method = 'GET', body, auth = true, allowNo
       if (sent) clear(sent)
     }
     if (allowNonZero) return { code: json.code, data: json.data ?? null, ...(includeMetadata ? { metadata: json.metadata ?? null } : {}) }
-    const retryAfter = isRateLimited(json.code) ? Number(res.headers.get('Retry-After')) || null : null
-    throw new ApiError(json.code, envelopeMessage(json), res.status, retryAfter, json.error)
+    throw responseError(res, json)
   }
 
   if (allowNonZero) return { code: json.code, data: json.data ?? null, ...(includeMetadata ? { metadata: json.metadata ?? null } : {}) }
@@ -294,7 +315,7 @@ export async function request(path, { method = 'GET', body, auth = true, allowNo
 
 // GET бинарного ресурса (изображение и т.п.) с заголовком Authorization — для эндпоинтов,
 // которые не принимают ?token=. Возвращает Blob; ошибки приходят обычным конвертом.
-export async function fetchAuthorizedBlob(path, { _isRetry = false } = {}) {
+export async function fetchAuthorizedBlob(path, { range, ifRange, _isRetry = false } = {}) {
   try {
     await ensureValidAccessToken()
   } catch {
@@ -306,24 +327,28 @@ export async function fetchAuthorizedBlob(path, { _isRetry = false } = {}) {
   let json
   try {
     try {
-      ;({ res } = await hostFetch(path, { headers: token ? { Authorization: `Bearer ${token}` } : {} }, { expectJson: false }))
+      const headers = {}
+      if (token) headers.Authorization = `Bearer ${token}`
+      if (range != null) headers.Range = range
+      if (ifRange != null) headers['If-Range'] = ifRange
+      ;({ res, json } = await hostFetch(path, { headers }, { expectJson: false }))
     } catch {
       throw new ApiError(CODES.SERVER_ERROR, 'Не удалось связаться с сервером', 0)
     }
     net.responded()
     if (res.ok) return await res.blob()
-    json = await res.json().catch(() => null)
+    json ??= await res.json().catch(() => null)
   } finally {
     net.end()
   }
   const code = json?.code ?? CODES.SERVER_ERROR
   if (res.status === 401 && isSessionDead(code)) {
     if (!_isRetry && getAccessToken() && getAccessToken() !== token) {
-      return fetchAuthorizedBlob(path, { _isRetry: true })
+      return fetchAuthorizedBlob(path, { range, ifRange, _isRetry: true })
     }
     if (token) clear(token)
   }
-  throw new ApiError(code, envelopeMessage(json), res.status, null, json?.error)
+  throw responseError(res, json)
 }
 
 export { refreshAccessToken }

@@ -10,10 +10,11 @@ import PageLoader from '../PageLoader'
 
 const GENERAL_KEYS = ['enabled', 'notify_online', 'notify_offline', 'notify_state_change']
 const MOTION_KEYS = [
-  'motion_detection_enabled', 'motion_min_confidence', 'motion_min_object_size', 'motion_cooldown_seconds',
+  'motion_detection_enabled', 'motion_min_confidence', 'motion_min_object_size',
   'motion_detect_person', 'motion_detect_dog', 'motion_detect_cat', 'motion_detect_car', 'motion_license_plate_ocr',
 ]
-const pick = (obj, keys) => Object.fromEntries(keys.filter((k) => k in obj).map((k) => [k, obj[k]]))
+const MOTION_THRESHOLDS = ['motion_min_confidence', 'motion_min_object_size']
+const pick = (obj, keys) => Object.fromEntries(keys.filter((k) => obj[k] !== undefined).map((k) => [k, obj[k]]))
 
 // section: 'general' — общие уведомления и состояние камеры (вкладка «Настройки уведомлений»),
 //          'motion'  — push по детекции движения (вкладка «Детекция движения»).
@@ -47,9 +48,20 @@ export default function PushSettings({ camId, section = 'general', onSyncNotify 
   }
 
   async function handleSave() {
+    const body = pick(settings, section === 'motion' ? MOTION_KEYS : GENERAL_KEYS)
+    if (section === 'motion') {
+      for (const key of MOTION_THRESHOLDS) {
+        const value = body[key]
+        if (value == null || value === '') {
+          delete body[key]
+        } else {
+          body[key] = Number(value)
+        }
+      }
+    }
     try {
       setSaving(true)
-      const data = await patchPushSettings(camId, pick(settings, section === 'motion' ? MOTION_KEYS : GENERAL_KEYS))
+      const data = await patchPushSettings(camId, body)
       setSettings(data)
       // Старый флаг notify трогаем только если переключатель изменили: иначе первое же сохранение
       // дало бы побочный push (включение notify 0→1 отправляет уведомление).
@@ -154,8 +166,8 @@ export default function PushSettings({ camId, section = 'general', onSyncNotify 
               step="0.01"
               min="0"
               max="1"
-              value={settings.motion_min_confidence}
-              onChange={(e) => updateSetting('motion_min_confidence', parseFloat(e.target.value))}
+              value={settings.motion_min_confidence ?? ''}
+              onChange={(e) => updateSetting('motion_min_confidence', e.target.value)}
             />
 
             <InputField
@@ -164,16 +176,8 @@ export default function PushSettings({ camId, section = 'general', onSyncNotify 
               step="0.01"
               min="0"
               max="1"
-              value={settings.motion_min_object_size}
-              onChange={(e) => updateSetting('motion_min_object_size', parseFloat(e.target.value))}
-            />
-
-            <InputField
-              label="Задержка между уведомлениями (сек)"
-              type="number"
-              min="0"
-              value={settings.motion_cooldown_seconds}
-              onChange={(e) => updateSetting('motion_cooldown_seconds', parseInt(e.target.value))}
+              value={settings.motion_min_object_size ?? ''}
+              onChange={(e) => updateSetting('motion_min_object_size', e.target.value)}
             />
 
             <div>

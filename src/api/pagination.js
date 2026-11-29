@@ -1,6 +1,6 @@
 // Общий хелпер построения query-строки для offset/limit/search_method/search_column/search
 
-// Серверный default limit — 25 (у recordings 10, у motion_events 50); фронт всегда передаёт limit явно.
+// Серверный default limit — 25, у motion/events — 50.
 export const DEFAULT_OFFSET = 0
 export const DEFAULT_LIMIT = 25
 export const LIMIT_MIN = 1
@@ -88,7 +88,7 @@ function quoteListValue(v) {
   return /[,"]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str
 }
 
-export function buildQuery(filter) {
+export function buildQuery(filter, { allowExpand = true } = {}) {
   if (!filter) return ''
   const params = new URLSearchParams()
   if (filter.offset != null && filter.offset > 0) params.set('offset', filter.offset)
@@ -105,6 +105,9 @@ export function buildQuery(filter) {
     params.set('search_column', serializeList(filter.search_column))
     if (filter.search_method) params.set('search_method', serializeList(filter.search_method))
   }
+  // `filter` is already a wire value (e.g. base64url for connections and sessions).
+  if (filter.filter != null) params.set('filter', filter.filter)
+  if (allowExpand && filter.expand != null) params.set('expand', serializeList(filter.expand))
   const qs = params.toString()
   return qs ? `?${qs}` : ''
 }

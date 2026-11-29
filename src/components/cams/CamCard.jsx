@@ -3,13 +3,19 @@ import { Link } from 'react-router'
 import DashCard from '../DashCard'
 import Spinner from '../Spinner'
 import Button from '../Button'
+import Pill from '../Pill'
 import { colors } from '../../styles/tokens'
+import { isUfanetCamera } from '../../api/cams'
 import { getBaseUrl, getValidAccessToken } from '../../api/client'
 import { timedFetch } from '../../utils/timingsLog'
 import { getState } from '../../api/authStore'
 import { sanitizeSnapshot } from '../../api/snapshots'
 
 export default function CamCard({ cam }) {
+  const isUfanet = isUfanetCamera(cam)
+  const name = cam.name || (cam.address && !isUfanet
+    ? `${cam.address}${cam.port ? `:${cam.port}` : ''}${cam.path || ''}`
+    : `Камера #${cam.id}`)
   const [hover, setHover] = useState(false)
   const [imageError, setImageError] = useState(false)
   const [imageSrc, setImageSrc] = useState(null)
@@ -70,7 +76,7 @@ export default function CamCard({ cam }) {
         overflow: 'hidden',
       }}
     >
-      <Link className="card-open-link" to={`/cams/${cam.id}`} state={{ preview: sanitizeSnapshot(cam), uid: getState().uid }} aria-label={`Открыть камеру: ${cam.name || cam.id}`} />
+      <Link className="card-open-link" to={`/cams/${cam.id}`} state={{ preview: sanitizeSnapshot(cam), uid: getState().uid }} aria-label={`Открыть камеру: ${name}`} />
       <div
         style={{
           position: 'absolute',
@@ -101,7 +107,7 @@ export default function CamCard({ cam }) {
         {imageSrc && !imageError ? (
           <img
             src={imageSrc}
-            alt={cam.name || 'Камера'}
+            alt={name}
             onError={() => setImageError(true)}
             style={{
               width: '100%',
@@ -133,9 +139,12 @@ export default function CamCard({ cam }) {
       {/* Информация о камере */}
       <div style={{ padding: 16 }}>
         <div style={{ fontSize: 15, marginBottom: 12, wordBreak: 'break-word', overflowWrap: 'anywhere', paddingRight: 20 }}>
-          {cam.name || `${cam.address}${cam.port ? `:${cam.port}` : ''}${cam.path || ''}`}
+          {name}
         </div>
-        <div style={{ fontSize: 11, color: colors.white[2] }}>id: {cam.id}</div>
+        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+          <span style={{ fontSize: 11, color: colors.white[2] }}>id: {cam.id}</span>
+          {isUfanet && <Pill variant="blue">Уфанет</Pill>}
+        </div>
       </div>
     </DashCard>
   )

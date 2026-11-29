@@ -5,9 +5,9 @@ import Pill from '../Pill'
 import { colors } from '../../styles/tokens'
 import { formatUnixTs } from '../../utils/format'
 
-const PROVIDER_LABELS = {
-  tuya_cloud: 'Tuya Cloud',
-}
+import { CONNECTION_PROVIDERS } from './ConnectionCredentials'
+
+const PROVIDER_LABELS = Object.fromEntries(CONNECTION_PROVIDERS.map(({ value, label }) => [value, label]))
 
 export default function ConnectionCard({ connection }) {
   const [hover, setHover] = useState(false)

@@ -65,7 +65,7 @@ export default function AllowedUsersManager({ camId, switchId, deviceType }) {
     if (!email.trim()) return
     setInviting(true)
     try {
-      await createInvitation({ device_type: type, device_id: deviceId, email: email.trim() })
+      await createInvitation({ device_type: type, device_id: Number(deviceId), email: email.trim() })
       setReloadTick((v) => v + 1)
       setEmail('')
       toast.success('Приглашение отправлено')

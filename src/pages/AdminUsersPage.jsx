@@ -16,7 +16,7 @@ import { formatUnixTs } from '../utils/format'
 import { useLoadGate } from '../hooks/useLoadGate'
 import PageLoader from '../components/PageLoader'
 
-const EMPTY = { name: '', surname: '', email: '', password: '', role: 'user' }
+const EMPTY = { name: '', surname: '', email: '', password: '', role: 'user', local_connections_allowed: false }
 
 function UserForm({ initial, onSubmit, onCancel, submitLabel, isEdit }) {
   const [form, setForm] = useState(initial)
@@ -28,6 +28,9 @@ function UserForm({ initial, onSubmit, onCancel, submitLabel, isEdit }) {
     try {
       const body = { name: form.name, surname: form.surname, email: form.email, role: form.role }
       if (form.password || !isEdit) body.password = form.password
+      if (typeof form.local_connections_allowed === 'boolean') {
+        body.local_connections_allowed = form.local_connections_allowed
+      }
       if (isEdit) {
         body.allow_record = Number(form.allow_record)
         body.allow_tuya_local = Number(form.allow_tuya_local)
@@ -69,6 +72,16 @@ function UserForm({ initial, onSubmit, onCancel, submitLabel, isEdit }) {
           { value: 'admin', label: 'admin' },
         ]}
       />
+      <div style={{ marginBottom: 12 }}>
+        <div style={{ fontSize: 13, color: colors.white[4], marginBottom: 8 }}>
+          Разрешить локальные подключения для Custom HTTP
+        </div>
+        <Toggle
+          aria-label="Разрешить локальные подключения для Custom HTTP"
+          checked={form.local_connections_allowed === true}
+          onChange={(checked) => setForm({ ...form, local_connections_allowed: checked })}
+        />
+      </div>
       {isEdit && (
         <>
           <div style={{ marginBottom: 12 }}>
@@ -235,6 +248,7 @@ export default function AdminUsersPage() {
                     allow_record: u.allow_record ?? 0,
                     allow_tuya_local: u.allow_tuya_local ?? 0,
                     motion_detection_allowed: u.motion_detection_allowed ?? 0,
+                    local_connections_allowed: u.local_connections_allowed,
                   }}
                   onSubmit={(body) => handleEdit(u.id, body)}
                   onCancel={() => setEditingId(null)}
@@ -259,10 +273,15 @@ export default function AdminUsersPage() {
                     <div style={{ color: colors.white[2] }}>
                       id: {u.id} · создан {formatUnixTs(u.added_at)}
                     </div>
-                    <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
                       {u.allow_record === 1 && <Pill variant="green">Запись</Pill>}
                       {u.allow_tuya_local === 1 && <Pill variant="blue">Tuya Local</Pill>}
                       {u.motion_detection_allowed === 1 && <Pill variant="orange">Детекция движения</Pill>}
+                      {typeof u.local_connections_allowed === 'boolean' && (
+                        <Pill variant={u.local_connections_allowed ? 'green' : 'default'}>
+                          Локальные подключения: {u.local_connections_allowed ? 'разрешены' : 'запрещены'}
+                        </Pill>
+                      )}
                     </div>
                   </div>
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>

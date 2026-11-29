@@ -1,5 +1,7 @@
 import { useEffect, useState, useRef, useCallback } from 'react'
 import { getSupportedStreams, getSupportedStreamsRetryDelay } from '../../api/streaming'
+import { CODES } from '../../api/codes'
+import { WEBRTC_CLOSE } from '../../api/webrtcSignaling'
 import { checkWebRTCAvailability, subscribeToWebRTCChanges } from '../../api/webrtcCheck'
 import { checkBrowserSupport, selectBestFormat, getFormatDescription } from '../../utils/streamFormats'
 import { useTheme } from '../../context/ThemeContext'
@@ -223,11 +225,33 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
     return priority.filter(f => support[f] && formatsRef.current.some(s => s.enabled && s.format === f))
   }, [])
 
-  const handleError = useCallback((message) => {
+  const handleError = useCallback((message, { code, wsCloseCode } = {}) => {
     if (retryTimerRef.current) return // повторная попытка уже запланирована
     const current = currentFormatRef.current
     debugLog('stream', 'format failed', { format: current, message })
     webrtcLog('ошибка формата, автопереподключение', { format: current, причина: message })
+
+    if (current === 'webrtc' && [WEBRTC_CLOSE.RESTARTED, WEBRTC_CLOSE.UNAVAILABLE].includes(wsCloseCode)) {
+      setIsPlaying(false)
+      setReconnectMsg(message)
+      cycleRef.current += 1
+      retryTimerRef.current = setTimeout(() => {
+        retryTimerRef.current = null
+        setAttempt(a => a + 1)
+      }, (wsCloseCode === WEBRTC_CLOSE.RESTARTED ? 500 : 2000) * Math.min(cycleRef.current, 5))
+      return
+    }
+
+    if (!forcedRef.current && code === CODES.CLOUD_CAMERA_REQUIRES_HLS && checkBrowserSupport().hls) {
+      const hls = formatsRef.current.find(f => f.enabled && f.format === 'hls')
+      if (hls) {
+        setIsPlaying(false)
+        setReconnectMsg(message)
+        setSelectedFormat(hls)
+        setAttempt(a => a + 1)
+        return
+      }
+    }
 
     if (forcedRef.current) {
       // Принудительный режим: всегда стучимся только в выбранный формат, игнорируя любые условия

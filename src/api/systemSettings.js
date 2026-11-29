@@ -12,10 +12,10 @@ export async function getSystemSetting(key) {
   return { setting: response.data?.system_setting, revision: response.metadata?.revision ?? null }
 }
 
-export async function patchSystemSetting(key, value) {
+export async function patchSystemSetting(key, value, options) {
   const response = await request(`/system-settings/${encodeURIComponent(key)}`, {
     method: 'PATCH',
-    body: wrapBody('setting', { value }),
+    body: wrapBody('setting', { value }, options),
     includeMetadata: true,
   })
   return {

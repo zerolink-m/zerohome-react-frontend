@@ -95,13 +95,13 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
     let audioSampleCounter = 0
     let nextAudioTime = 0
 
-    function fail(message) {
+    function fail(message, code) {
       if (cancelled) return
       const text = typeof message === 'string' && message.trim() ? message : 'Не удалось запустить видеопоток'
       debugLog('stream', 'fail:', text)
       setStreamError({ message: text, stage: currentStage })
       cleanup()
-      onError?.(text)
+      onError?.(text, { code })
     }
 
     async function withIdleTimeout(start, message = 'Поток не прислал данные вовремя') {
@@ -444,7 +444,7 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
       if (!res.ok || !contentType.startsWith('video/')) {
         const json = await withIdleTimeout(() => res.json()).catch(() => null)
         const error = typeof json?.error === 'string' ? json.error : json?.error?.error
-        if (!cancelled) fail(typeof error === 'string' && error.trim() ? error : json?.code_detail)
+        if (!cancelled) fail(typeof error === 'string' && error.trim() ? error : json?.code_detail, json?.code)
         return
       }
 

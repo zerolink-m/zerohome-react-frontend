@@ -1,6 +1,13 @@
 import { request, getBaseUrl, encodeQueryToken, wrapBody, omitNull } from './client'
 import { buildQuery, normalizeList, LIMIT_MAX } from './pagination'
 import { getAccessToken } from './authStore'
+import { bulkResource } from './bulk'
+
+export const { get: getCamsBulk, create: createCamsBulk, patch: patchCamsBulk, delete: deleteCamsBulk } = bulkResource('/cams', 'cams')
+
+export function isUfanetCamera(cam) {
+  return cam?.protocol === 'ufanet-smart-home'
+}
 
 export function listCams(filter = { limit: LIMIT_MAX }) {
   return request(`/cams${buildQuery(filter)}`).then(data => normalizeList(data, 'cams'))
@@ -10,12 +17,12 @@ export function getCam(id) {
   return request(`/cams/${id}`).then(data => data.cam)
 }
 
-export function createCam(body) {
-  return request('/cams', { method: 'POST', body: wrapBody('cam', omitNull(body)) }).then(data => data.cam)
+export function createCam(body, options) {
+  return request('/cams', { method: 'POST', body: wrapBody('cam', omitNull(body), options) }).then(data => data.cam)
 }
 
-export function patchCam(id, body) {
-  return request(`/cams/${id}`, { method: 'PATCH', body: wrapBody('cam', body) }).then(data => data.cam)
+export function patchCam(id, body, options) {
+  return request(`/cams/${id}`, { method: 'PATCH', body: wrapBody('cam', body, options) }).then(data => data.cam)
 }
 
 export function deleteCam(id) {
@@ -30,16 +37,16 @@ export function getPtz(id, { shareToken } = {}) {
   return request(`/cams/${id}/ptz`).then(data => data.ptz)
 }
 
-export function setPtz(id, body, { shareToken } = {}) {
+export function setPtz(id, body, { shareToken, ...options } = {}) {
   if (shareToken) {
     const params = new URLSearchParams({ token: encodeQueryToken(shareToken) })
-    return request(`/cams/${id}/ptz?${params.toString()}`, { method: 'POST', body: wrapBody('ptz', body), auth: false }).then(data => data.ptz)
+    return request(`/cams/${id}/ptz?${params.toString()}`, { method: 'POST', body: wrapBody('ptz', body, Object.keys(options).length ? options : undefined), auth: false }).then(data => data.ptz)
   }
-  return request(`/cams/${id}/ptz`, { method: 'POST', body: wrapBody('ptz', body) }).then(data => data.ptz)
+  return request(`/cams/${id}/ptz`, { method: 'POST', body: wrapBody('ptz', body, Object.keys(options).length ? options : undefined) }).then(data => data.ptz)
 }
 
-export function streamUrl(id) {
-  return `${getBaseUrl()}/cams/${id}/stream`
+export function streamUrl(id, token) {
+  return mediaUrl(`/cams/${id}/stream`, token)
 }
 
 export function streamAuthHeaders() {
@@ -61,42 +68,42 @@ export function getRecordingSettings(id) {
 }
 
 // PATCH /v1/cams/{id}/recording: ответ — data.recording_config = { record, record_type, record_metadata }.
-export function patchRecordingSettings(id, body) {
-  return request(`/cams/${id}/recording`, { method: 'PATCH', body: wrapBody('recording_config', body) }).then(recordingConfig)
+export function patchRecordingSettings(id, body, options) {
+  return request(`/cams/${id}/recording`, { method: 'PATCH', body: wrapBody('recording_config', body, options) }).then(recordingConfig)
 }
 
-// List-query записей (default 10, max 100) + временной диапазон from/to (unix).
+// List-query записей (default 25, max 255) + временной диапазон from/to (Unix UTC).
 export function listRecordings(id, { offset, limit, from, to, ...listQuery } = {}) {
   const params = new URLSearchParams(buildQuery({ offset, limit, ...listQuery }).slice(1))
   if (from != null) params.set('from', from)
   if (to != null) params.set('to', to)
   const qs = params.toString()
-  return request(`/cams/${id}/recordings${qs ? `?${qs}` : ''}`).then(data => normalizeList(data, 'recordings', 10))
+  return request(`/cams/${id}/recordings${qs ? `?${qs}` : ''}`).then(data => normalizeList(data, 'recordings'))
 }
 
 export function getRecording(id, recordingId) {
   return request(`/cams/${id}/recordings/${encodeURIComponent(recordingId)}`).then(data => data.recording)
 }
 
-// <video>/<img> не могут передать заголовок Authorization, поэтому токен передаётся
-// через query-параметр ?token= (см. API.md, 1.4). И access-, и share-токен — dash-encoded
-// (дефис каждые 10 символов, см. encodeQueryToken в client.js).
+// Native media elements cannot send Authorization headers; these endpoints accept query tokens.
+function mediaUrl(path, token, params = new URLSearchParams()) {
+  if (token) params.set('token', encodeQueryToken(token))
+  const query = params.toString()
+  return `${getBaseUrl()}${path}${query ? `?${query}` : ''}`
+}
+
 export function recordingFileUrl(id, recordingId) {
-  const token = encodeQueryToken(getAccessToken() || '')
-  const params = new URLSearchParams({ token })
-  return `${getBaseUrl()}/cams/${id}/recordings/${encodeURIComponent(recordingId)}/file?${params.toString()}`
+  return mediaUrl(`/cams/${id}/recordings/${encodeURIComponent(recordingId)}/file`, getAccessToken())
 }
 
 export function recordingFileUrlWithToken(id, recordingId, shareToken) {
-  const params = new URLSearchParams({ token: encodeQueryToken(shareToken || '') })
-  return `${getBaseUrl()}/cams/${id}/recordings/${encodeURIComponent(recordingId)}/file?${params.toString()}`
+  return mediaUrl(`/cams/${id}/recordings/${encodeURIComponent(recordingId)}/file`, shareToken)
 }
 
-export function recordingSnapshotUrl(id, recordingId, at) {
-  const token = encodeQueryToken(getAccessToken() || '')
-  const params = new URLSearchParams({ token })
+export function recordingSnapshotUrl(id, recordingId, at, token = getAccessToken()) {
+  const params = new URLSearchParams()
   if (at != null) params.set('at', at)
-  return `${getBaseUrl()}/cams/${id}/recordings/${encodeURIComponent(recordingId)}/snapshot?${params.toString()}`
+  return mediaUrl(`/cams/${id}/recordings/${encodeURIComponent(recordingId)}/snapshot`, token, params)
 }
 
 // Motion detection
@@ -113,15 +120,13 @@ export function stopMotionDetection(camId) {
 }
 
 // Snapshot
-export function snapshotUrl(camId) {
-  const token = encodeQueryToken(getAccessToken() || '')
-  const params = new URLSearchParams({ token })
-  return `${getBaseUrl()}/cams/${camId}/snapshot?${params.toString()}`
+export function snapshotUrl(camId, token = getAccessToken()) {
+  return mediaUrl(`/cams/${camId}/snapshot`, token)
 }
 
 // ONVIF settings
-export function patchOnvifSettings(camId, body) {
-  return request(`/cams/${camId}/onvif`, { method: 'PATCH', body: wrapBody('onvif', body) }).then(data => data.onvif)
+export function patchOnvifSettings(camId, body, options) {
+  return request(`/cams/${camId}/onvif`, { method: 'PATCH', body: wrapBody('onvif', body, options) }).then(data => data.onvif)
 }
 
 // Push settings: PATCH принимает только настройки (серверные id/user_id/device_*/created_at/updated_at
@@ -138,6 +143,6 @@ export function getPushSettings(camId) {
   return request(`/cams/${camId}/push-settings`).then(data => data.push_settings)
 }
 
-export function patchPushSettings(camId, body) {
-  return request(`/cams/${camId}/push-settings`, { method: 'PATCH', body: wrapBody('push_settings', pushSettingsPatch(body)) }).then(data => data.push_settings)
+export function patchPushSettings(camId, body, options) {
+  return request(`/cams/${camId}/push-settings`, { method: 'PATCH', body: wrapBody('push_settings', pushSettingsPatch(body), options) }).then(data => data.push_settings)
 }

@@ -24,6 +24,7 @@ const SwitchCreatePage = lazy(timedImport('SwitchCreatePage', () => import('./pa
 const SwitchDetailPage = lazy(timedImport('SwitchDetailPage', () => import('./pages/SwitchDetailPage')))
 const ConnectionCreatePage = lazy(timedImport('ConnectionCreatePage', () => import('./pages/ConnectionCreatePage')))
 const ConnectionDetailPage = lazy(timedImport('ConnectionDetailPage', () => import('./pages/ConnectionDetailPage')))
+const BulkManagementPage = lazy(timedImport('BulkManagementPage', () => import('./pages/BulkManagementPage')))
 const SharedStreamPage = lazy(timedImport('SharedStreamPage', () => import('./pages/SharedStreamPage')))
 const SharedRecordingPage = lazy(timedImport('SharedRecordingPage', () => import('./pages/SharedRecordingPage')))
 const SharedSwitchPage = lazy(timedImport('SharedSwitchPage', () => import('./pages/SharedSwitchPage')))
@@ -57,6 +58,7 @@ const ROUTE_TITLES = {
   '/switches/:id': 'Выключатель',
   '/connections/new': 'Добавление соединения',
   '/connections/:id': 'Соединение',
+  '/bulk': 'Массовые операции',
   '/account': 'Профиль',
   '/setup': 'Первоначальная настройка',
   '/admin': 'Админ-панель',
@@ -122,6 +124,7 @@ export default function App() {
             <Route path="/switches/:id" element={<SwitchDetailPage />} />
             <Route path="/connections/new" element={<ConnectionCreatePage />} />
             <Route path="/connections/:id" element={<ConnectionDetailPage />} />
+            <Route path="/bulk" element={<BulkManagementPage />} />
             <Route path="/account" element={<AccountPage />} />
             <Route path="/setup" element={<SetupPage />} />
 

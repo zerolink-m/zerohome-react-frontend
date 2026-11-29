@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { webrtcWsUrl, getIceServers } from '../../api/streaming'
+import { createWebRTCSignaling, WEBRTC_CLOSE } from '../../api/webrtcSignaling'
 import { debugLog } from '../../utils/debugLog'
 import { createWebrtcTrace, shortSdp, describeCandidate, maskUrl } from '../../utils/webrtcDebug'
 import VideoControls from './VideoControls'
@@ -55,6 +56,8 @@ export default function WebRTCPlayer({ camId, authToken, onError, onPlaying }) {
     let trackReceived = false
     let connectionEstablished = false
     let statsInterval = null
+    let failed = false
+    let signalingError = null
 
     // Отладочная трасса таймингов (no-op, если WEBRTC_DEBUG выключен)
     const trace = createWebrtcTrace(`cam=${camId}`)
@@ -133,17 +136,20 @@ export default function WebRTCPlayer({ camId, authToken, onError, onPlaying }) {
       }
     }
 
-    const fail = (message) => {
-      if (cancelled) return
+    const fail = (message, wsCloseCode) => {
+      if (cancelled || failed) return
+      failed = true
       debugLog('webrtc', 'fail:', message)
       trace.log('ОШИБКА (fail)', { этап: stageRef.current, причина: message, attempt })
       setFailedStage(stageRef.current)
       setStatus('error')
       setErrorMessage(message)
-      if (onError) onError(message)
+      cleanup()
+      if (onError) onError(message, { wsCloseCode })
     }
 
     const cleanup = () => {
+      if (cancelled) return
       trace.log('очистка попытки (cleanup)')
       if (trace.enabled && videoEl) videoEvents.forEach((e) => videoEl.removeEventListener(e, onVideoEvent))
       trace.end()
@@ -180,8 +186,7 @@ export default function WebRTCPlayer({ camId, authToken, onError, onPlaying }) {
         })
         if (cancelled) return
 
-        debugLog('webrtc', 'starting', { wsUrl, iceServers })
-        debugLog('webrtc', 'creating peer connection', { iceServers })
+        debugLog('webrtc', 'starting', { wsUrl: maskUrl(wsUrl), iceServerCount: iceServers.length })
 
         try {
           pc = new RTCPeerConnection({ iceServers })
@@ -287,7 +292,7 @@ export default function WebRTCPlayer({ camId, authToken, onError, onPlaying }) {
           }
         }, WEBRTC_CONNECTION_TIMEOUT)
 
-        debugLog('webrtc', 'connecting to signaling server', { wsUrl })
+        debugLog('webrtc', 'connecting to signaling server', { wsUrl: maskUrl(wsUrl) })
 
         try {
           trace.log('создание WebSocket', maskUrl(wsUrl))
@@ -298,11 +303,13 @@ export default function WebRTCPlayer({ camId, authToken, onError, onPlaying }) {
             error: e.message,
             name: e.name,
             stack: e.stack,
-            wsUrl
+            wsUrl: maskUrl(wsUrl)
           })
           fail(`Ошибка создания WebSocket: ${e.message}`)
           return
         }
+
+        const signaling = createWebRTCSignaling((message) => ws.send(message))
 
         ws.onopen = () => {
           if (cancelled) return
@@ -352,10 +359,8 @@ export default function WebRTCPlayer({ camId, authToken, onError, onPlaying }) {
                 debugLog('webrtc', 'sending answer to server')
                 bump(2)
 
-                ws.send(JSON.stringify({
-                  type: 'answer',
-                  sdp: answer.sdp
-                }))
+                if (cancelled || ws.readyState !== WebSocket.OPEN) return
+                signaling.answer(answer.sdp)
                 trace.log('ws сообщение -> answer', shortSdp(answer.sdp))
               } catch (e) {
                 debugLog('webrtc', 'answer creation failed', {
@@ -367,7 +372,8 @@ export default function WebRTCPlayer({ camId, authToken, onError, onPlaying }) {
               }
             } else if (msg.type === 'error') {
               debugLog('webrtc', 'server error received', { message: msg.message })
-              fail(`Ошибка сервера: ${msg.message}`)
+              // Ошибка ICE может быть нефатальной. При закрытии используем код и сообщение сервера.
+              signalingError = msg.message
             }
           } catch (e) {
             debugLog('webrtc', 'error handling message', {
@@ -386,47 +392,29 @@ export default function WebRTCPlayer({ camId, authToken, onError, onPlaying }) {
           debugLog('webrtc', 'websocket error', {
             error,
             readyState: ws?.readyState,
-            url: ws?.url
+            url: ws ? maskUrl(ws.url) : null
           })
-          fail('Ошибка WebSocket соединения')
+          // Следующее событие close содержит причину завершения.
         }
 
         ws.onclose = (event) => {
           trace.log('ws.onclose', { code: event.code, reason: event.reason, wasClean: event.wasClean, cancelled })
           if (cancelled) return
           debugLog('webrtc', 'websocket closed', { code: event.code })
-          if (event.code === 1008) {
+          if (event.code === WEBRTC_CLOSE.RESTARTED || event.code === WEBRTC_CLOSE.UNAVAILABLE) {
+            const fallback = event.code === WEBRTC_CLOSE.RESTARTED ? 'Источник WebRTC перезапущен' : 'Источник WebRTC недоступен'
+            fail(signalingError || fallback, event.code)
+          } else if (event.code === WEBRTC_CLOSE.POLICY) {
             fail('Ошибка авторизации или WebRTC отключен')
           } else if (!(trackReceived && connectionEstablished)) {
-            fail('Соединение закрыто')
+            fail(signalingError || 'Соединение закрыто')
           }
         }
 
-        // Handle ICE candidates
         pc.onicecandidate = (event) => {
-          if (cancelled) return
+          if (cancelled || !ws || ws.readyState !== WebSocket.OPEN) return
           trace.log(event.candidate ? 'локальный ICE-кандидат' : 'сбор ICE-кандидатов завершён', describeCandidate(event.candidate))
-          if (!ws || ws.readyState !== WebSocket.OPEN) return
-          if (event.candidate) {
-            debugLog('webrtc', 'sending ice candidate', {
-              candidate: event.candidate.candidate,
-              type: event.candidate.type,
-              protocol: event.candidate.protocol,
-              address: event.candidate.address,
-              port: event.candidate.port,
-              sdpMid: event.candidate.sdpMid,
-              sdpMLineIndex: event.candidate.sdpMLineIndex
-            })
-            ws.send(JSON.stringify({
-              type: 'ice_candidate',
-              candidate: event.candidate.candidate,
-              sdpMid: event.candidate.sdpMid,
-              sdpMLineIndex: event.candidate.sdpMLineIndex
-            }))
-            trace.log('ws сообщение -> ice_candidate')
-          } else {
-            debugLog('webrtc', 'ice gathering complete')
-          }
+          signaling.ice(event.candidate)
         }
 
         // ICE connection state changes

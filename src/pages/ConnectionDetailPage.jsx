@@ -5,23 +5,23 @@ import {
   patchConnection,
   deleteConnection,
   syncConnection,
-  TUYA_ENDPOINTS,
 } from '../api/connections'
 import { describeApiError } from '../api/client'
 import { useToast } from '../context/ToastContext'
 import DashCard from '../components/DashCard'
 import Button from '../components/Button'
 import InputField from '../components/InputField'
-import SelectField from '../components/SelectField'
 import Toggle from '../components/Toggle'
 import ConfirmDialog from '../components/ConfirmDialog'
+import ConnectionCredentials, {
+  CONNECTION_PROVIDERS,
+  connectionCredentialsFromMeta,
+  connectionCredentialsToMeta,
+} from '../components/connections/ConnectionCredentials'
 import { colors } from '../styles/tokens'
 import { formatUnixTs } from '../utils/format'
 import { useLoadGate } from '../hooks/useLoadGate'
 import PageLoader from '../components/PageLoader'
-
-const PROVIDER_LABELS = { tuya_cloud: 'Tuya Cloud' }
-const DEFAULT_ENDPOINT = 'eu'
 
 export default function ConnectionDetailPage() {
   const { id } = useParams()
@@ -36,10 +36,7 @@ export default function ConnectionDetailPage() {
   const [enabled, setEnabled] = useState(1)
   const [savingMain, setSavingMain] = useState(false)
 
-  const [accessId, setAccessId] = useState('')
-  const [accessSecret, setAccessSecret] = useState('')
-  const [endpoint, setEndpoint] = useState(DEFAULT_ENDPOINT)
-  const [tuyaUid, setTuyaUid] = useState('')
+  const [credentials, setCredentials] = useState({})
   const [savingMeta, setSavingMeta] = useState(false)
 
   const [syncing, setSyncing] = useState(false)
@@ -63,11 +60,7 @@ export default function ConnectionDetailPage() {
     setConnection(data)
     setName(data.name || '')
     setEnabled(data.enabled ? 1 : 0)
-    const meta = data.meta || {}
-    setAccessId(meta.access_id || '')
-    setEndpoint(meta.endpoint || DEFAULT_ENDPOINT)
-    setTuyaUid(meta.tuya_uid || '')
-    setAccessSecret('') // никогда не префиллим секрет
+    setCredentials(connectionCredentialsFromMeta(data.provider, data.meta ?? undefined))
   }
 
   useEffect(() => {
@@ -94,25 +87,11 @@ export default function ConnectionDetailPage() {
 
   async function handleSaveMeta(e) {
     e.preventDefault()
-    // Если access_secret пустой — meta не меняем, значит запрос отправлять нечего.
-    if (!accessSecret) {
-      toast.error('Заполните access_secret, если хотите обновить учётные данные.')
-      return
-    }
-    if (!accessId || !endpoint) {
-      toast.error('Заполните все поля Tuya, если хотите обновить учётные данные.')
-      return
-    }
+    if (savingMeta) return
+    const meta = connectionCredentialsToMeta(connection.provider, credentials)
     setSavingMeta(true)
     try {
-      const updated = await patchConnection(id, {
-        meta: {
-          access_id: accessId,
-          access_secret: accessSecret,
-          endpoint,
-          ...(tuyaUid ? { tuya_uid: tuyaUid } : {}),
-        },
-      })
+      const updated = await patchConnection(id, { meta })
       applyConnection(updated)
       toast.success('Учётные данные обновлены')
     } catch (err) {
@@ -150,7 +129,8 @@ export default function ConnectionDetailPage() {
   if (gate.busy) return <PageLoader gate={gate} />
   if (!connection) return null
 
-  const providerLabel = PROVIDER_LABELS[connection.provider] || connection.provider
+  const provider = CONNECTION_PROVIDERS.find(({ value }) => value === connection.provider)
+  const providerLabel = provider?.label ?? connection.provider
 
   return (
     <div>
@@ -195,14 +175,14 @@ export default function ConnectionDetailPage() {
               label="Название"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="Мой Tuya-аккаунт"
+              placeholder={provider?.namePlaceholder}
             />
             <InputField label="Провайдер" value={providerLabel} onChange={() => {}} disabled />
             <div style={{ marginBottom: 16 }}>
-              <label style={{ display: 'block', fontSize: 12, color: colors.white[4], marginBottom: 6 }}>
+              <span style={{ display: 'block', fontSize: 12, color: colors.white[4], marginBottom: 6 }}>
                 Включено
-              </label>
-              <Toggle checked={enabled === 1} onChange={(v) => setEnabled(v ? 1 : 0)} />
+              </span>
+              <Toggle checked={enabled === 1} onChange={(v) => setEnabled(v ? 1 : 0)} aria-label="Включено" />
             </div>
             <Button variant="accent" type="submit" loading={savingMain}>
               Сохранить
@@ -210,51 +190,34 @@ export default function ConnectionDetailPage() {
           </form>
         </DashCard>
 
-        <DashCard>
-          <div
-            style={{
-              fontSize: 11,
-              color: colors.white[3],
-              textTransform: 'uppercase',
-              letterSpacing: '0.1em',
-              marginBottom: 16,
-            }}
-          >
-            Учётные данные (Tuya Cloud)
-          </div>
-          <form onSubmit={handleSaveMeta}>
-            <InputField
-              label="Access ID"
-              value={accessId}
-              onChange={(e) => setAccessId(e.target.value)}
-            />
-            <InputField
-              label="Access secret"
-              type="password"
-              value={accessSecret}
-              onChange={(e) => setAccessSecret(e.target.value)}
-              placeholder="оставьте пустым, чтобы не менять"
-            />
-            <SelectField
-              label="Регион (endpoint)"
-              value={endpoint}
-              onChange={(e) => setEndpoint(e.target.value)}
-              options={TUYA_ENDPOINTS}
-            />
-            <InputField
-              label="Tuya UID"
-              value={tuyaUid}
-              onChange={(e) => setTuyaUid(e.target.value)}
-            />
-            <div style={{ fontSize: 11, color: colors.white[3], marginTop: -12, marginBottom: 16 }}>
-              Без tuya_uid синхронизация не сможет работать. Меняем meta целиком: если хотите
-              обновить учётные данные, заполните все поля.
+        {provider && (
+          <DashCard>
+            <div
+              style={{
+                fontSize: 11,
+                color: colors.white[3],
+                textTransform: 'uppercase',
+                letterSpacing: '0.1em',
+                marginBottom: 16,
+              }}
+            >
+              Учётные данные ({providerLabel})
             </div>
-            <Button variant="accent" type="submit" loading={savingMeta}>
-              Обновить учётные данные
-            </Button>
-          </form>
-        </DashCard>
+            <form onSubmit={handleSaveMeta}>
+              <ConnectionCredentials
+                key={connection.id}
+                provider={connection.provider}
+                value={credentials}
+                onChange={setCredentials}
+                editing
+                disabled={savingMeta}
+              />
+              <Button variant="accent" type="submit" loading={savingMeta}>
+                Обновить учётные данные
+              </Button>
+            </form>
+          </DashCard>
+        )}
 
         <DashCard>
           <div
@@ -286,9 +249,10 @@ export default function ConnectionDetailPage() {
               Ошибка: {connection.last_sync_error}
             </div>
           )}
-          <Button variant="accent" onClick={handleSync} loading={syncing} disabled={syncing}>
+          <Button variant="accent" onClick={handleSync} loading={syncing} disabled={!connection.enabled}>
             Синхронизировать сейчас
           </Button>
+          {!connection.enabled && <p style={{ color: 'var(--muted-text)', fontSize: 13, marginTop: 8 }}>Включите соединение перед синхронизацией.</p>}
         </DashCard>
 
         <DashCard>

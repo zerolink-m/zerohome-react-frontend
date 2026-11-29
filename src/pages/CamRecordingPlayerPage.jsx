@@ -10,8 +10,8 @@ import { useLoadGate } from '../hooks/useLoadGate'
 import PageLoader from '../components/PageLoader'
 
 // Оверлей поверх CamRecordingsPage — не отдельная страница, чтобы список записей
-// оставался на экране. filename идентифицирует запись (у записей нет отдельного id).
-export default function CamRecordingPlayerPage({ camId, filename, canShare, onClose }) {
+// оставался на экране. API идентифицирует запись по recording.id.
+export default function CamRecordingPlayerPage({ camId, recordingId, canShare, onClose }) {
   const [recording, setRecording] = useState(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState(null)
@@ -25,7 +25,7 @@ export default function CamRecordingPlayerPage({ camId, filename, canShare, onCl
       setLoading(true)
       setLoadError(null)
       try {
-        const data = await getRecording(camId, filename)
+        const data = await getRecording(camId, recordingId)
         if (!cancelled) setRecording(data)
       } catch (e) {
         if (!cancelled) setLoadError(e.message || 'Не удалось загрузить данные записи')
@@ -37,7 +37,7 @@ export default function CamRecordingPlayerPage({ camId, filename, canShare, onCl
     return () => {
       cancelled = true
     }
-  }, [camId, filename, retry])
+  }, [camId, recordingId, retry])
 
   return (
     <Dialog open title="Просмотр записи" onClose={onClose} style={{ width: 'min(100%, 940px)', padding: 20, background: 'var(--bg)', color: 'var(--text)' }}>
@@ -52,9 +52,9 @@ export default function CamRecordingPlayerPage({ camId, filename, canShare, onCl
             flexWrap: 'wrap',
           }}
         >
-          <h2 style={{ fontSize: 16, wordBreak: 'break-all' }}>{filename}</h2>
+          <h2 style={{ fontSize: 16, wordBreak: 'break-all' }}>{recording?.filename ?? recordingId}</h2>
           <div style={{ display: 'flex', gap: 8 }}>
-            {canShare && recording && <Button small onClick={() => setSharing(true)}>
+            {canShare && recording?.format === 'mp4' && <Button small onClick={() => setSharing(true)}>
               Поделиться
             </Button>}
             <Button small data-dialog-initial-focus onClick={onClose}>
@@ -67,7 +67,9 @@ export default function CamRecordingPlayerPage({ camId, filename, canShare, onCl
           <PageLoader gate={gate} compact onRetry={() => setRetry(value => value + 1)} />
         ) : recording ? (
           <>
-            <RecordingVideo src={recordingFileUrl(camId, filename)} />
+            {recording.format === 'mp4'
+              ? <RecordingVideo src={recordingFileUrl(camId, recording.id)} />
+              : <div>API отдаёт файлы только для записей MP4.</div>}
             <div style={{ fontSize: 12, color: colors.white[4], marginTop: 12 }}>
               {formatUnixTs(recording.started_at)} · {recording.format} · {formatBytes(recording.size_bytes)}
             </div>
@@ -75,12 +77,13 @@ export default function CamRecordingPlayerPage({ camId, filename, canShare, onCl
         ) : null}
       </div>
 
-      {canShare && <ShareLinkDialog
+      {canShare && recording?.format === 'mp4' && <ShareLinkDialog
         open={sharing}
         camId={camId}
         deviceType="cams"
         type="record"
-        filename={filename}
+        filename={recording.filename}
+        recordingId={recording.id}
         onClose={() => setSharing(false)}
       />}
     </Dialog>

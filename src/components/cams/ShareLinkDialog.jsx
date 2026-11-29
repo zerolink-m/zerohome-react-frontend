@@ -21,7 +21,7 @@ export default function ShareLinkDialog({ open, ...props }) {
   return <ShareLinkDialogContent {...props} />
 }
 
-function ShareLinkDialogContent({ camId, switchId, deviceType, type, filename, onClose, sharePath, onCreated }) {
+function ShareLinkDialogContent({ camId, switchId, deviceType, type, filename, recordingId, openOnly, onClose, sharePath, onCreated }) {
   const deviceId = camId ?? switchId
   const device_type = deviceType ?? (camId ? 'cams' : 'switches')
   const toast = useToast()
@@ -34,7 +34,11 @@ function ShareLinkDialogContent({ camId, switchId, deviceType, type, filename, o
     try {
       const share = await createShare({ device_type, device_id: deviceId, type, filename, ttl_seconds: ttl })
       const params = new URLSearchParams({ token: share.token })
-      if (type === 'record' && filename) params.set('filename', filename)
+      if (type === 'device_use' && openOnly) params.set('control', 'open')
+      if (type === 'record') {
+        if (filename) params.set('filename', filename)
+        if (recordingId) params.set('recording', recordingId)
+      }
       const path =
         typeof sharePath === 'function'
           ? sharePath(deviceId)

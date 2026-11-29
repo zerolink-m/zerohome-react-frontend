@@ -12,10 +12,10 @@ export async function getNode(nodeId) {
   return { node: response.data?.node, revision: response.metadata?.revision ?? null }
 }
 
-export async function patchNode(nodeId, patch) {
+export async function patchNode(nodeId, patch, options) {
   const response = await request(`/nodes/${encodeURIComponent(nodeId)}`, {
     method: 'PATCH',
-    body: wrapBody('node', patch),
+    body: wrapBody('node', patch, options),
     includeMetadata: true,
   })
   return {

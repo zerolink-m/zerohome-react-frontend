@@ -626,10 +626,9 @@ export default function VideoStream({ camId, authToken, children }) {
       const contentType = res.headers.get('content-type') || ''
       debugLog('stream', 'ответ получен', { status: res.status, contentType, headers: [...res.headers.entries()] })
 
-      if (!contentType.startsWith('video/')) {
+      if (!res.ok || !contentType.startsWith('video/') || !res.body) {
         const json = await res.json().catch(() => null)
-        debugLog('stream', 'content-type не video/*, тело ответа как JSON', json)
-        if (!cancelled) fail(json?.error || 'Не удалось запустить видеопоток')
+        if (!cancelled) fail(json?.error?.error || json?.code_detail || 'Не удалось запустить видеопоток')
         return
       }
 

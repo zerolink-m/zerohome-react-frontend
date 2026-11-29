@@ -1,4 +1,4 @@
-import { request, getBaseUrl, WS_BASE_URL, encodeQueryToken } from './client'
+import { request, getBaseUrl, WS_BASE_URL, encodeQueryToken, getValidAccessToken } from './client'
 import { getAccessToken } from './authStore'
 import { tlog } from '../utils/timingsLog'
 
@@ -45,20 +45,42 @@ export function getSupportedStreamsRetryDelay() {
   return Math.max(1000, (streamFormatsByHost.get(getBaseUrl())?.retryAt || 0) - Date.now())
 }
 
-// Построить URL для HLS плейлиста
-// Токен в query — dash-encoded (см. encodeQueryToken); share-токен передавайте как есть.
-export function hlsPlaylistUrl(camId, token = null) {
-  const params = new URLSearchParams()
-  const raw = token || getAccessToken()
-  if (raw) params.set('token', encodeQueryToken(raw))
+function hlsUrl(camId, resource, token, query = {}) {
+  const params = new URLSearchParams(query)
+  if (token) params.set('token', encodeQueryToken(token))
   const qs = params.toString()
-  return `${getBaseUrl()}/cams/${camId}/hls/playlist.m3u8${qs ? `?${qs}` : ''}`
+  return `${getBaseUrl()}/cams/${camId}/hls/${resource}${qs ? `?${qs}` : ''}`
+}
+
+export function hlsPlaylistUrl(camId, token = null) {
+  return hlsUrl(camId, 'playlist.m3u8', token || getAccessToken())
+}
+
+export function hlsSegmentUrl(camId, segment, token = null) {
+  return hlsUrl(camId, encodeURIComponent(segment), token || getAccessToken())
+}
+
+function archiveQuery({ start, duration }) {
+  const validStart = Number.isSafeInteger(start) && start > 0
+  const validDuration = Number.isSafeInteger(duration) && duration >= 1 && duration <= 86400
+  if (!validStart || !validDuration) throw new RangeError('HLS archive requires Unix start and duration of 1–86400 seconds')
+  return { start, duration }
+}
+
+// Cloud archive accepts only a session token, never a public share token.
+export function hlsArchivePlaylistUrl(camId, range) {
+  return hlsUrl(camId, 'archive/playlist.m3u8', getAccessToken(), archiveQuery(range))
+}
+
+export function hlsArchiveResourceUrl(camId, key, range) {
+  return hlsUrl(camId, `archive/resource/${encodeURIComponent(key)}`, getAccessToken(), archiveQuery(range))
 }
 
 // Построить WebSocket URL для WebRTC (токен — как есть, без dash-encoding)
 export function webrtcWsUrl(camId, token = null) {
   // Используем WS_BASE_URL из .env для WebSocket соединений
   const accessToken = token || getAccessToken()
+  if (!accessToken) throw new Error('WebRTC требует токен сессии или share:stream')
   const params = new URLSearchParams({ token: accessToken })
   return `${WS_BASE_URL}/cams/${camId}/webrtc?${params.toString()}`
 }
@@ -69,16 +91,27 @@ const FALLBACK_ICE_SERVERS = [{ urls: 'stun:turn.qpda.ru:3478' }]
 const ICE_DEFAULT_TTL_SECONDS = 3600 // учётные данные TURN живут час
 const ICE_REFRESH_MARGIN_MS = 5 * 60 * 1000 // обновляем заранее, не дожидаясь истечения
 
-const iceCache = new Map() // ключ токена → { servers, expiresAt }
+const iceCache = new Map() // ключ токена → { servers, refreshAt }
 const icePending = new Map() // ключ токена → Promise (одновременные плееры делят один запрос)
+
+export function getIceConfig(token = null) {
+  return request('/webrtc/ice', token ? { bearer: token } : {}).then(data => data.ice)
+}
 
 // GET /v1/webrtc/ice → data.ice.ice_servers (STUN + TURN с username/credential).
 // Подходит access-токен или share-токен типа stream (Authorization: Bearer).
 // Без token берётся текущий access-токен. При любой ошибке возвращается STUN-fallback.
 export async function getIceServers(token = null) {
-  const key = token || 'access'
+  const session = token || await getValidAccessToken()
+  if (!session) return FALLBACK_ICE_SERVERS
+  const host = getBaseUrl()
+  const key = JSON.stringify([host, session])
+  const now = Date.now()
+  for (const [id, entry] of iceCache) {
+    if (entry.refreshAt <= now) iceCache.delete(id)
+  }
   const cached = iceCache.get(key)
-  if (cached && cached.expiresAt - ICE_REFRESH_MARGIN_MS > Date.now()) {
+  if (cached) {
     tlog('кэш приложения', 'ICE-серверы: попадание', 'источник: кэш приложения (память)')
     return cached.servers
   }
@@ -86,12 +119,16 @@ export async function getIceServers(token = null) {
   if (icePending.has(key)) tlog('кэш приложения', 'ICE-серверы: shared in-flight')
   else tlog('кэш приложения', 'ICE-серверы: промах, запрос к серверу')
   if (!icePending.has(key)) {
-    const p = request('/webrtc/ice', token ? { bearer: token } : {})
-      .then((data) => {
-        const servers = data?.ice?.ice_servers
+    const p = getIceConfig(token)
+      .then((ice) => {
+        const servers = ice?.ice_servers
         if (!Array.isArray(servers) || servers.length === 0) throw new Error('empty ice_servers')
-        const ttl = Number(data.ice.ttl) > 0 ? Number(data.ice.ttl) : ICE_DEFAULT_TTL_SECONDS
-        iceCache.set(key, { servers, expiresAt: Date.now() + ttl * 1000 })
+        const ttl = Number(ice.ttl) > 0 ? Number(ice.ttl) : ICE_DEFAULT_TTL_SECONDS
+        const margin = Math.min(ICE_REFRESH_MARGIN_MS, ttl * 500)
+        if (getBaseUrl() === host && (token || getAccessToken() === session)) {
+          if (iceCache.size >= 32) iceCache.delete(iceCache.keys().next().value)
+          iceCache.set(key, { servers, refreshAt: Date.now() + ttl * 1000 - margin })
+        }
         return servers
       })
       .catch((e) => {

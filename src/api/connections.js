@@ -1,5 +1,8 @@
 import { request, wrapBody } from './client'
 import { buildQuery, normalizeList } from './pagination'
+import { bulkResource } from './bulk'
+
+export const { get: getConnectionsBulk, create: createConnectionsBulk, patch: patchConnectionsBulk, delete: deleteConnectionsBulk } = bulkResource('/connections', 'connections')
 
 // Список допустимых Tuya-эндпоинтов (см. API.md): код региона или полный hostname.
 export const TUYA_ENDPOINTS = [
@@ -13,7 +16,7 @@ export const TUYA_ENDPOINTS = [
 ]
 
 export function listConnections(filter) {
-  return request(`/connections${buildQuery(filter)}`).then(data => normalizeList(data, 'connections'))
+  return request(`/connections${buildQuery(filter, { allowExpand: false })}`).then(data => normalizeList(data, 'connections'))
 }
 
 export function getConnection(id) {
@@ -21,12 +24,12 @@ export function getConnection(id) {
 }
 
 // POST /v1/connections — data.connection в ответе создания.
-export function createConnection(body) {
-  return request('/connections', { method: 'POST', body: wrapBody('connection', body) }).then(data => data.connection)
+export function createConnection(body, options) {
+  return request('/connections', { method: 'POST', body: wrapBody('connection', body, options) }).then(data => data.connection)
 }
 
-export function patchConnection(id, body) {
-  return request(`/connections/${id}`, { method: 'PATCH', body: wrapBody('connection', body) }).then(data => data.connection)
+export function patchConnection(id, body, options) {
+  return request(`/connections/${id}`, { method: 'PATCH', body: wrapBody('connection', body, options) }).then(data => data.connection)
 }
 
 export function deleteConnection(id) {

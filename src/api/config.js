@@ -1,6 +1,11 @@
 import { request } from './client'
 import { CODES } from './codes'
 import { FRONTEND_API_VERSION } from '../utils/frontendVersion'
+
+export const getFrontendConfig = () => request('/config/frontend', { auth: false }).then(data => data.config)
+export const getHealth = () => request('/health', { auth: false }).then(data => data.status)
+export const getVersion = () => request('/version', { auth: false }).then(data => data.version)
+export const getServerTime = () => request('/config/time', { auth: false }).then(data => data.time)
 // GET /config?v=vMAJOR.MINOR.PATCH-Channel
 // Бэкенд решает по версии клиента:
 //   CODES.OK — актуальная версия, data.config = { version, actual_version }
@@ -21,8 +26,7 @@ export async function getConfig() {
   // Версия бэкенда — GET /version → data.version.app.
   let backendVersion = null
   try {
-    const res = await request('/version', { auth: false, allowNonZero: true })
-    backendVersion = res?.data?.version?.app ?? null
+    backendVersion = (await getVersion())?.app ?? null
   } catch {
     // версия бэкенда недоступна — покажем «—»
   }

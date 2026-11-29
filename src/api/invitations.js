@@ -1,9 +1,12 @@
-import { request, wrapBody } from './client'
+import { request, wrapBody, optionalWriteBody } from './client'
+import { bulkResource } from './bulk'
 import { buildQuery, normalizeList, LIMIT_MAX } from './pagination'
 
+export const { get: getInvitationsBulk, create: createInvitationsBulk, delete: deleteInvitationsBulk } = bulkResource('/invitations', 'invitations')
+
 // POST /v1/invitations — создать приглашение. data.invitation (status = pending).
-export function createInvitation({ device_type, device_id, email }) {
-  return request('/invitations', { method: 'POST', body: wrapBody('invitation', { device_type, device_id, email }) })
+export function createInvitation({ device_type, device_id, email }, options) {
+  return request('/invitations', { method: 'POST', body: wrapBody('invitation', { device_type, device_id, email }, options) })
     .then(data => data.invitation)
 }
 
@@ -23,7 +26,10 @@ export function declineInvitation(id) {
   return request(`/invitations/${id}/decline`, { method: 'POST' }).then(data => data.invitation)
 }
 
-// DELETE /v1/invitations/{id} — удалить приглашение (отправитель, адресат или admin).
-export function deleteInvitation(invitationId) {
-  return request(`/invitations/${invitationId}`, { method: 'DELETE' }).then(data => data.invitation)
+export function getInvitation(id) {
+  return request(`/invitations/${id}`).then(data => data.invitation)
+}
+
+export function deleteInvitation(id, options) {
+  return request(`/invitations/${id}`, { method: 'DELETE', body: optionalWriteBody(options) }).then(data => data.invitation)
 }

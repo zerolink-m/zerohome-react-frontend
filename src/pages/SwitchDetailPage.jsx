@@ -19,6 +19,7 @@ import SharesManager from '../components/SharesManager'
 import CollapsibleSection from '../components/CollapsibleSection'
 import ShareLinkDialog from '../components/cams/ShareLinkDialog'
 import StateToggle from '../components/switches/StateToggle'
+import OpenSwitchButton, { SKUD_PROTOCOL } from '../components/switches/OpenSwitchButton'
 import SwitchPushSettings from '../components/switches/SwitchPushSettings'
 import ControlMetaTuyaLocal, { DEFAULT_TUYA_LOCAL } from '../components/switches/ControlMetaTuyaLocal'
 import ControlMetaTuyaCloud, { DEFAULT_TUYA_CLOUD } from '../components/switches/ControlMetaTuyaCloud'
@@ -78,6 +79,7 @@ export default function SwitchDetailPage() {
 
   const canManage = current && !!switchItem && (role === 'admin' || switchItem.owner === uid)
   const hasFullData = current && !!switchItem && 'control_metadata' in switchItem
+  const isSkud = switchItem?.control_protocol === SKUD_PROTOCOL
   // tuya_cloud-выключатели заводятся только автоматически из соединений:
   // их control_metadata редактировать нельзя, и удалять напрямую тоже.
   const isAuto = !!switchItem && switchItem.control_protocol === 'tuya_cloud'
@@ -208,7 +210,7 @@ export default function SwitchDetailPage() {
             {switchItem.name || `Выключатель #${switchItem.id}`}
           </h1>
           <span style={{ fontSize: 12, color: colors.white[3] }}>
-            id: {switchItem.id} · {switchItem.control_protocol}
+            id: {switchItem.id} · {isSkud ? 'СКУД Ufanet' : switchItem.control_protocol}
           </span>
         </div>
         <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -231,9 +233,13 @@ export default function SwitchDetailPage() {
       <div style={{ display: 'grid', gap: 24 }}>
         <DashCard style={{ textAlign: 'center' }}>
           <div style={{ fontSize: 11, color: colors.white[3], marginBottom: 16, textTransform: 'uppercase', letterSpacing: '0.1em' }}>
-            Состояние устройства
+            {isSkud ? 'Управление СКУД' : 'Состояние устройства'}
           </div>
-          <StateToggle switchId={switchItem.id} large={!Array.isArray(switchItem.control_metadata?.dp_codes) || switchItem.control_metadata.dp_codes.length <= 1} />
+          {isSkud ? (
+            <OpenSwitchButton key={switchItem.id} switchItem={switchItem} />
+          ) : (
+            <StateToggle switchId={switchItem.id} large={!Array.isArray(switchItem.control_metadata?.dp_codes) || switchItem.control_metadata.dp_codes.length <= 1} />
+          )}
         </DashCard>
 
         {current && !!switchItem && !canManage && (
@@ -417,6 +423,7 @@ export default function SwitchDetailPage() {
         switchId={switchItem.id}
         deviceType="switches"
         type="device_use"
+        openOnly={isSkud}
         sharePath={(id) => `/share/switch/${id}`}
         onCreated={() => setSharesRefresh((v) => v + 1)}
         onClose={() => setSharing(false)}

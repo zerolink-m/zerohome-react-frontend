@@ -8,19 +8,21 @@ import { useToast } from '../../context/ToastContext'
 import { colors } from '../../styles/tokens'
 import { getState } from '../../api/authStore'
 import { sanitizeSnapshot } from '../../api/snapshots'
+import OpenSwitchButton, { SKUD_PROTOCOL } from './OpenSwitchButton'
 
 const PROTO_LABELS = {
   tuya_local: 'Tuya (локально)',
   tuya_cloud: 'Tuya (облако)',
   custom: 'Custom HTTP',
+  [SKUD_PROTOCOL]: 'СКУД Ufanet',
 }
 
 // Плоская модель выключателей: каждая запись самостоятельна.
 //  - «Мастер» многоканального устройства = запись с controlmeta.dp_codes (массив);
 //    управляет всеми каналами разом через свой POST /{id}/state.
 //  - «Канал» = запись с controlmeta.dp_code (строка); свой независимый state.
-// Группировки/детей больше нет — всё показываем плоско, у каждой карточки
-// одна компактная кнопка вкл/выкл со своим именем.
+// Список раскрывает children в отдельные карточки. У СКУД вместо
+// переключателя состояния используется отдельная команда открытия.
 
 // Подпись под названием: протокол + (для мастера) число каналов / (для канала) его dp_code.
 function metaLine(sw) {
@@ -88,20 +90,28 @@ function ToggleButton({ state, label, onToggle, sending, large }) {
 export default function SwitchCard({ switchItem }) {
   const toast = useToast()
   const [hover, setHover] = useState(false)
-  const [state, setState] = useState(switchItem.state ? 1 : 0)
+  const [localState, setLocalState] = useState(null)
   const [sending, setSending] = useState(false)
+  const currentSnapshot = localState?.source === switchItem
+  const localIsNewer = localState?.updatedAt != null && switchItem.state_updated_at != null &&
+    localState.updatedAt > switchItem.state_updated_at
+  const state = localState && (sending || currentSnapshot || localIsNewer)
+    ? localState.value
+    : Number(Boolean(switchItem.state))
+  const isSkud = switchItem.control_protocol === SKUD_PROTOCOL
+  const highlighted = switchItem.enabled || (!isSkud && state === 1)
 
   async function toggle() {
     if (sending) return
-    const cur = state
-    const next = cur ? 0 : 1
+    const next = state ? 0 : 1
+    const previous = localState
     setSending(true)
-    setState(next) // оптимистично
+    setLocalState({ source: switchItem, value: next })
     try {
       const data = await setSwitchState(switchItem.id, next)
-      setState(data.state ? 1 : 0)
+      setLocalState({ source: switchItem, value: Number(Boolean(data.state)), updatedAt: data.state_updated_at })
     } catch (e) {
-      setState(cur) // откат
+      setLocalState(previous)
       if (e instanceof ApiError && e.code === CODES.SERVER_ERROR) {
         toast.error('Устройство не отвечает')
       } else {
@@ -123,7 +133,7 @@ export default function SwitchCard({ switchItem }) {
         transition: '0.25s ease',
       }}
     >
-      <Link className="card-open-link" to={`/switches/${switchItem.id}`} state={{ preview: sanitizeSnapshot(switchItem), uid: getState().uid }} aria-label={`Открыть выключатель: ${switchItem.name || switchItem.id}`} />
+      <Link className="card-open-link" to={`/switches/${switchItem.id}`} state={{ preview: sanitizeSnapshot(switchItem), uid: getState().uid }} aria-label={`${isSkud ? 'Подробнее о СКУД' : 'Открыть выключатель'}: ${switchItem.name || switchItem.id}`} />
       <div
         style={{
           position: 'absolute',
@@ -132,9 +142,8 @@ export default function SwitchCard({ switchItem }) {
           width: 10,
           height: 10,
           borderRadius: '50%',
-          background:
-            state === 1 || switchItem.enabled ? 'rgba(0,220,130,0.9)' : 'rgba(255,255,255,0.25)',
-          boxShadow: state === 1 || switchItem.enabled ? '0 0 8px rgba(0,220,130,0.6)' : 'none',
+          background: highlighted ? 'rgba(0,220,130,0.9)' : 'rgba(255,255,255,0.25)',
+          boxShadow: highlighted ? '0 0 8px rgba(0,220,130,0.6)' : 'none',
         }}
       />
       <div style={{ fontSize: 15, marginBottom: 8, wordBreak: 'break-word', overflowWrap: 'anywhere', paddingRight: 20 }}>
@@ -144,13 +153,17 @@ export default function SwitchCard({ switchItem }) {
         id: {switchItem.id} · {metaLine(switchItem)}
       </div>
 
-      <ToggleButton
-        state={state}
-        label={switchItem.name || `#${switchItem.id}`}
-        onToggle={toggle}
-        sending={sending}
-        large={!Array.isArray(switchItem.control_metadata?.dp_codes) || switchItem.control_metadata.dp_codes.length <= 1}
-      />
+      {isSkud ? (
+        <OpenSwitchButton switchItem={switchItem} fullWidth />
+      ) : (
+        <ToggleButton
+          state={state}
+          label={switchItem.name || `#${switchItem.id}`}
+          onToggle={toggle}
+          sending={sending}
+          large={!Array.isArray(switchItem.control_metadata?.dp_codes) || switchItem.control_metadata.dp_codes.length <= 1}
+        />
+      )}
     </DashCard>
   )
 }

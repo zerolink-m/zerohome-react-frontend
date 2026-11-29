@@ -8,8 +8,10 @@ export default function SharedRecordingPage() {
   const [searchParams] = useSearchParams()
   const token = searchParams.get('token')
   const filename = searchParams.get('filename')
+  // Legacy frontend links stored the file path identifier under `filename`.
+  const recordingId = searchParams.get('recording') || filename
 
-  if (!token || !filename) {
+  if (!token || !recordingId) {
     return (
       <div style={centerStyle}>
         <div style={{ fontSize: 13, color: colors.white[4] }}>Ссылка недействительна</div>
@@ -20,8 +22,8 @@ export default function SharedRecordingPage() {
   return (
     <div style={centerStyle}>
       <div style={{ width: '100%', maxWidth: 900, color: '#fff' }}>
-        <h2 style={{ fontSize: 16, marginBottom: 16, wordBreak: 'break-all', color: '#fff' }}>{filename}</h2>
-        <RecordingVideo key={JSON.stringify([camId, filename, token])} src={recordingFileUrlWithToken(camId, filename, token)} errorMessage="Не удалось воспроизвести запись. Проверьте подключение и срок действия ссылки." />
+        <h2 style={{ fontSize: 16, marginBottom: 16, wordBreak: 'break-all', color: '#fff' }}>{filename ?? recordingId}</h2>
+        <RecordingVideo key={JSON.stringify([camId, recordingId, token])} src={recordingFileUrlWithToken(camId, recordingId, token)} errorMessage="Не удалось воспроизвести запись. Проверьте подключение и срок действия ссылки." />
       </div>
     </div>
   )

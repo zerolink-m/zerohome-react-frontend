@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router'
-import { createConnection, TUYA_ENDPOINTS } from '../api/connections'
+import { useNavigate, useSearchParams } from 'react-router'
+import { createConnection } from '../api/connections'
 import { describeApiError } from '../api/client'
 import { useToast } from '../context/ToastContext'
 import DashCard from '../components/DashCard'
@@ -8,37 +8,43 @@ import InputField from '../components/InputField'
 import SelectField from '../components/SelectField'
 import Button from '../components/Button'
 import Toggle from '../components/Toggle'
+import ConnectionCredentials, {
+  CONNECTION_PROVIDERS,
+  TUYA_PROVIDER,
+  connectionCredentialsFromMeta,
+  connectionCredentialsToMeta,
+} from '../components/connections/ConnectionCredentials'
 import { colors } from '../styles/tokens'
-
-const DEFAULT_ENDPOINT = 'eu'
 
 export default function ConnectionCreatePage() {
   const navigate = useNavigate()
   const toast = useToast()
+  const [params] = useSearchParams()
+  const initialProvider = CONNECTION_PROVIDERS.find(({ value }) => value === params.get('proto'))?.value ?? TUYA_PROVIDER
   const [name, setName] = useState('')
   const [enabled, setEnabled] = useState(1)
-  const [accessId, setAccessId] = useState('')
-  const [accessSecret, setAccessSecret] = useState('')
-  const [endpoint, setEndpoint] = useState(DEFAULT_ENDPOINT)
-  const [tuyaUid, setTuyaUid] = useState('')
+  const [provider, setProvider] = useState(initialProvider)
+  const [credentials, setCredentials] = useState(() => connectionCredentialsFromMeta(initialProvider))
   const [saving, setSaving] = useState(false)
+  const namePlaceholder = CONNECTION_PROVIDERS.find(({ value }) => value === provider)?.namePlaceholder
+
+  function handleProviderChange(e) {
+    const nextProvider = e.target.value
+    setProvider(nextProvider)
+    setCredentials(connectionCredentialsFromMeta(nextProvider))
+  }
 
   async function handleSubmit(e) {
     e.preventDefault()
+    if (saving) return
     setSaving(true)
     try {
-      const body = {
-        provider: 'tuya_cloud',
+      const conn = await createConnection({
+        provider,
         name,
         enabled: Number(enabled),
-        meta: {
-          access_id: accessId,
-          access_secret: accessSecret,
-          endpoint,
-          ...(tuyaUid ? { tuya_uid: tuyaUid } : {}),
-        },
-      }
-      const conn = await createConnection(body)
+        meta: connectionCredentialsToMeta(provider, credentials),
+      })
       toast.success('Соединение создано')
       navigate(`/connections/${conn.id}`)
     } catch (err) {
@@ -57,41 +63,36 @@ export default function ConnectionCreatePage() {
             label="Название"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="Мой Tuya-аккаунт"
+            placeholder={namePlaceholder}
+            maxLength={255}
+            required
+            disabled={saving}
           />
           <div style={{ marginBottom: 16 }}>
-            <label style={{ display: 'block', fontSize: 12, color: colors.white[4], marginBottom: 6 }}>
+            <span style={{ display: 'block', fontSize: 12, color: colors.white[4], marginBottom: 6 }}>
               Включено
-            </label>
-            <Toggle checked={enabled === 1} onChange={(v) => setEnabled(v ? 1 : 0)} />
+            </span>
+            <Toggle
+              checked={enabled === 1}
+              onChange={(v) => setEnabled(v ? 1 : 0)}
+              aria-label="Включено"
+              disabled={saving}
+            />
           </div>
-
-          <InputField
-            label="Access ID"
-            value={accessId}
-            onChange={(e) => setAccessId(e.target.value)}
-          />
-          <InputField
-            label="Access secret"
-            type="password"
-            value={accessSecret}
-            onChange={(e) => setAccessSecret(e.target.value)}
-          />
           <SelectField
-            label="Регион (endpoint)"
-            value={endpoint}
-            onChange={(e) => setEndpoint(e.target.value)}
-            options={TUYA_ENDPOINTS}
+            label="Провайдер"
+            value={provider}
+            onChange={handleProviderChange}
+            options={CONNECTION_PROVIDERS}
+            disabled={saving}
           />
-          <InputField
-            label="Tuya UID (опционально)"
-            value={tuyaUid}
-            onChange={(e) => setTuyaUid(e.target.value)}
+          <ConnectionCredentials
+            key={provider}
+            provider={provider}
+            value={credentials}
+            onChange={setCredentials}
+            disabled={saving}
           />
-          <div style={{ fontSize: 11, color: colors.white[3], marginTop: -12, marginBottom: 16 }}>
-            Без tuya_uid синхронизация не сможет работать.
-          </div>
-
           <Button variant="accent" type="submit" loading={saving} style={{ width: '100%' }}>
             Создать
           </Button>

@@ -1,15 +1,16 @@
 import { useEffect, useState } from 'react'
-import { useNavigate, useParams, useSearchParams } from 'react-router'
+import { useParams, useSearchParams } from 'react-router'
 import { getCam, listRecordings, recordingSnapshotUrl } from '../api/cams'
 import { ApiError } from '../api/client'
 import { CODES } from '../api/codes'
 import { useToast } from '../context/ToastContext'
 import { useAuth } from '../context/AuthContext'
-import { DEFAULT_LIMIT } from '../api/pagination'
+import { DEFAULT_LIMIT, LIMIT_MAX } from '../api/pagination'
 import Button from '../components/Button'
 import DashCard from '../components/DashCard'
 import InputField from '../components/InputField'
 import Pagination from '../components/Pagination'
+import CloudArchive from '../components/cams/CloudArchive'
 import CamRecordingPlayerPage from './CamRecordingPlayerPage'
 import { colors } from '../styles/tokens'
 import { formatUnixTs, formatBytes, unixTsToLocalInput, localInputToUnixTs } from '../utils/format'
@@ -17,19 +18,17 @@ import PhotoFrame from '../components/PhotoFrame'
 import { useLoadGate } from '../hooks/useLoadGate'
 import PageLoader from '../components/PageLoader'
 
-const MAX_RECORDINGS_LIMIT = 100
-
 export default function CamRecordingsPage() {
   const { id } = useParams()
   const toast = useToast()
-  const navigate = useNavigate()
   const { role, uid } = useAuth()
   const [searchParams, setSearchParams] = useSearchParams()
+  const cloudArchive = searchParams.get('archive') === 'cloud'
 
   const rawOffset = Number(searchParams.get('offset'))
   const rawLimit = Number(searchParams.get('limit'))
   const offset = Number.isSafeInteger(rawOffset) && rawOffset > 0 ? rawOffset : 0
-  const limit = Number.isSafeInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, MAX_RECORDINGS_LIMIT) : DEFAULT_LIMIT
+  const limit = Number.isSafeInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, LIMIT_MAX) : DEFAULT_LIMIT
   const from = searchParams.get('from') || ''
   const to = searchParams.get('to') || ''
   const openRecording = searchParams.get('recording') || null
@@ -66,6 +65,7 @@ export default function CamRecordingsPage() {
   }, [id])
 
   useEffect(() => {
+    if (cloudArchive) return
     let cancelled = false
     async function load() {
       setLoading(true)
@@ -78,8 +78,7 @@ export default function CamRecordingsPage() {
           e instanceof ApiError &&
           (e.code === CODES.RECORDING_NOT_CONFIGURED || e.code === CODES.RECORDING_NOT_ALLOWED)
         ) {
-          toast.error(e.message)
-          navigate(`/cams/${id}`)
+          setResult({ key: requestKey, unavailable: e.message })
         } else {
           setResult({ key: requestKey, error: e.message || 'Не удалось загрузить записи' })
         }
@@ -92,7 +91,7 @@ export default function CamRecordingsPage() {
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, offset, limit, from, to, requestKey, retry])
+  }, [cloudArchive, id, offset, limit, from, to, requestKey, retry])
 
   return (
     <div>
@@ -107,72 +106,91 @@ export default function CamRecordingsPage() {
         }}
       >
         <h1 style={{ fontSize: 20, wordBreak: 'break-all' }}>
-          Архив записей{currentCam ? ` — ${currentCam.name || `${currentCam.address}:${currentCam.port}`}` : ''}
+          Архив записей{currentCam ? ` — ${currentCam.name || (currentCam.address ? `${currentCam.address}:${currentCam.port}` : `Камера #${id}`)}` : ''}
         </h1>
-        <Button onClick={() => navigate(`/cams/${id}`)}>← к камере</Button>
+        <Button to={`/cams/${id}`}>← к камере</Button>
       </div>
 
-      <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: 12 }}>
-        <div style={{ minWidth: 200 }}>
-          <InputField
-            label="От"
-            type="datetime-local"
-            value={unixTsToLocalInput(from)}
-            onChange={(e) => patchParams({ offset: null, from: localInputToUnixTs(e.target.value) })}
-          />
-        </div>
-        <div style={{ minWidth: 200 }}>
-          <InputField
-            label="До"
-            type="datetime-local"
-            value={unixTsToLocalInput(to)}
-            onChange={(e) => patchParams({ offset: null, to: localInputToUnixTs(e.target.value) })}
-          />
-        </div>
+      <div role="group" aria-label="Источник записей" style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 16 }}>
+        <Button
+          variant={cloudArchive ? 'default' : 'accent'}
+          aria-pressed={!cloudArchive}
+          onClick={() => { if (cloudArchive) patchParams({ archive: null }) }}
+        >Локальные записи</Button>
+        <Button
+          variant={cloudArchive ? 'accent' : 'default'}
+          aria-pressed={cloudArchive}
+          onClick={() => { if (!cloudArchive) patchParams({ archive: 'cloud', recording: null }) }}
+        >Облачный архив</Button>
       </div>
 
-      {gate.busy ? (
-        <PageLoader gate={gate} onRetry={() => setRetry(value => value + 1)} />
-      ) : data.items.length === 0 ? (
-        <div style={{ fontSize: 13, color: colors.white[4] }}>Записи не найдены</div>
-      ) : (
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16 }}>
-          {data.items.map((rec) => (
-            <DashCard
-              key={rec.filename}
-              onClick={() => patchParams({ recording: rec.filename })}
-              style={{ flex: '1 1 220px', minWidth: 200, maxWidth: 260, cursor: 'pointer', padding: 12 }}
-            >
-              <PhotoFrame
-                src={recordingSnapshotUrl(id, rec.filename, 4)}
-                alt=""
-                style={{ width: '100%', aspectRatio: '16 / 9', borderRadius: 10, marginBottom: 10 }}
+      {cloudArchive ? <CloudArchive key={id} camId={id} /> : (
+        <>
+          <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: 12 }}>
+            <div style={{ minWidth: 200 }}>
+              <InputField
+                label="От"
+                type="datetime-local"
+                value={unixTsToLocalInput(from)}
+                onChange={(e) => patchParams({ offset: null, from: localInputToUnixTs(e.target.value) })}
               />
-              <button type="button" onClick={(event) => { event.stopPropagation(); patchParams({ recording: rec.filename }) }} style={{ background: 'none', border: 0, color: 'inherit', cursor: 'pointer', font: 'inherit', fontSize: 12, wordBreak: 'break-all', padding: 0, marginBottom: 4, textAlign: 'start' }}>{rec.filename}</button>
-              <div style={{ fontSize: 11, color: colors.white[4] }}>
-                {formatUnixTs(rec.started_at)} · {rec.format} · {formatBytes(rec.size_bytes)}
-              </div>
-            </DashCard>
-          ))}
-        </div>
-      )}
+            </div>
+            <div style={{ minWidth: 200 }}>
+              <InputField
+                label="До"
+                type="datetime-local"
+                value={unixTsToLocalInput(to)}
+                onChange={(e) => patchParams({ offset: null, to: localInputToUnixTs(e.target.value) })}
+              />
+            </div>
+          </div>
 
-      {!gate.busy && <Pagination
-        offset={offset}
-        limit={limit}
-        total={data.total}
-        maxLimit={MAX_RECORDINGS_LIMIT}
-        onChange={(patch) => patchParams(patch)}
-      />}
+          {gate.busy ? (
+            <PageLoader gate={gate} onRetry={() => setRetry(value => value + 1)} />
+          ) : current.unavailable ? (
+            <p role="status" style={{ fontSize: 13, color: colors.white[4] }}>{current.unavailable}</p>
+          ) : data.items.length === 0 ? (
+            <div style={{ fontSize: 13, color: colors.white[4] }}>Записи не найдены</div>
+          ) : (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16 }}>
+              {data.items.map((rec) => (
+                <DashCard
+                  key={rec.id}
+                  onClick={() => patchParams({ recording: rec.id })}
+                  style={{ flex: '1 1 220px', minWidth: 200, maxWidth: 260, cursor: 'pointer', padding: 12 }}
+                >
+                  <PhotoFrame
+                    src={recordingSnapshotUrl(id, rec.id, 4)}
+                    alt=""
+                    style={{ width: '100%', aspectRatio: '16 / 9', borderRadius: 10, marginBottom: 10 }}
+                  />
+                  <button type="button" onClick={(event) => { event.stopPropagation(); patchParams({ recording: rec.id }) }} style={{ background: 'none', border: 0, color: 'inherit', cursor: 'pointer', font: 'inherit', fontSize: 12, wordBreak: 'break-all', padding: 0, marginBottom: 4, textAlign: 'start' }}>{rec.filename}</button>
+                  <div style={{ fontSize: 11, color: colors.white[4] }}>
+                    {formatUnixTs(rec.started_at)} · {rec.format} · {formatBytes(rec.size_bytes)}
+                  </div>
+                </DashCard>
+              ))}
+            </div>
+          )}
 
-      {openRecording && (
-        <CamRecordingPlayerPage
-          key={`${id}:${openRecording}`}
-          camId={id}
-          filename={openRecording}
-          canShare={canShare}
-          onClose={() => patchParams({ recording: null })}
-        />
+          {!gate.busy && data && <Pagination
+            offset={offset}
+            limit={limit}
+            total={data.total}
+            maxLimit={LIMIT_MAX}
+            onChange={(patch) => patchParams(patch)}
+          />}
+
+          {openRecording && (
+            <CamRecordingPlayerPage
+              key={`${id}:${openRecording}`}
+              camId={id}
+              recordingId={openRecording}
+              canShare={canShare}
+              onClose={() => patchParams({ recording: null })}
+            />
+          )}
+        </>
       )}
     </div>
   )

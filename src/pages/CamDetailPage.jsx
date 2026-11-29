@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router'
 import { findDevicePreview } from '../api/snapshots'
 import { getState } from '../api/authStore'
-import { getCam, patchCam, deleteCam } from '../api/cams'
+import { getCam, patchCam, deleteCam, isUfanetCamera } from '../api/cams'
+import { describeApiError } from '../api/client'
 import { useAuth } from '../context/AuthContext'
 import { useToast } from '../context/ToastContext'
 import DashCard from '../components/DashCard'
@@ -15,6 +16,7 @@ import CollapsibleSection from '../components/CollapsibleSection'
 import AllowedUsersManager from '../components/cams/AllowedUsersManager'
 import RecordingSettings from '../components/cams/RecordingSettings'
 import SharesManager from '../components/SharesManager'
+import ShareLinkDialog from '../components/cams/ShareLinkDialog'
 import MotionDetection from '../components/cams/MotionDetection'
 import PushSettings from '../components/cams/PushSettings'
 import OnvifSettings from '../components/cams/OnvifSettings'
@@ -51,15 +53,18 @@ const TABS = [
 
 export default function CamDetailPage() {
   const { id } = useParams()
-  const { uid, role, profile } = useAuth()
+  const auth = useAuth()
+  return <CamDetails key={JSON.stringify([auth.uid, id])} id={id} auth={auth} />
+}
+
+function CamDetails({ id, auth: { uid, role, profile } }) {
   const toast = useToast()
   const navigate = useNavigate()
   const location = useLocation()
   const preview = findDevicePreview(uid, 'cams', id, location.state)
   const [cam, setCam] = useState(null)
-  const [verifiedId, setVerifiedId] = useState(null)
-  const current = verifiedId === `${uid}:${id}`
-  const displayCam = current ? cam : preview
+  const current = cam != null
+  const displayCam = cam ?? preview
   const [loading, setLoading] = useState(true)
   const gate = useLoadGate(loading)
   const [editing, setEditing] = useState(false)
@@ -72,40 +77,44 @@ export default function CamDetailPage() {
   const [confirmEnabled, setConfirmEnabled] = useState(false)
   const [showSecrets, setShowSecrets] = useState(false)
 
-  const canManage = current && !!cam && (role === 'admin' || cam.owner === uid)
+  const isUfanet = isUfanetCamera(displayCam)
+  const canShare = current && (role === 'admin' || (uid != null && String(cam.owner) === String(uid)))
+  const canManage = canShare && !isUfanet
   const hasFullData = current && !!cam && 'username' in cam
 
-  async function load() {
-    setLoading(true)
-    try {
-      const data = await getCam(id)
-      if (getState().uid !== uid) return
-      setCam(data)
-      setVerifiedId(`${uid}:${id}`)
-      setForm({
-        name: data.name || '',
-        address: data.address || '',
-        port: data.port ?? '',
-        path: data.path || '',
-        username: data.username ?? '',
-        password: data.password ?? '',
-        control_protocol: data.control_protocol || '',
-        control_address: data.control_address || '',
-        control_port: data.control_port ?? '',
-        control_username: data.control_username || '',
-        control_password: data.control_password || '',
-        notify: data.notify ? 1 : 0,
-      })
-    } catch (e) {
-      toast.error(e.message)
-      navigate('/')
-    } finally {
-      setLoading(false)
-    }
-  }
-
   useEffect(() => {
+    let active = true
+    async function load() {
+      try {
+        const data = await getCam(id)
+        if (!active || getState().uid !== uid) return
+        setCam(data)
+        if (!isUfanetCamera(data)) {
+          setForm({
+            name: data.name || '',
+            address: data.address || '',
+            port: data.port ?? '',
+            path: data.path || '',
+            username: data.username ?? '',
+            password: data.password ?? '',
+            control_protocol: data.control_protocol || '',
+            control_address: data.control_address || '',
+            control_port: data.control_port ?? '',
+            control_username: data.control_username || '',
+            control_password: data.control_password || '',
+            notify: data.notify ? 1 : 0,
+          })
+        }
+      } catch (e) {
+        if (!active) return
+        toast.error(e.message)
+        navigate('/')
+      } finally {
+        if (active) setLoading(false)
+      }
+    }
     load()
+    return () => { active = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, uid])
 
@@ -115,7 +124,7 @@ export default function CamDetailPage() {
       setCam(updated)
       toast.success('Статус камеры обновлён')
     } catch (e) {
-      toast.error(e.message)
+      toast.error(describeApiError(e))
     } finally {
       setConfirmEnabled(false)
     }
@@ -142,7 +151,7 @@ export default function CamDetailPage() {
       setEditing(false)
       toast.success('Камера обновлена')
     } catch (e) {
-      toast.error(e.message)
+      toast.error(describeApiError(e))
     } finally {
       setSaving(false)
       setConfirmSave(false)
@@ -156,7 +165,7 @@ export default function CamDetailPage() {
       toast.success('Камера удалена')
       navigate('/')
     } catch (e) {
-      toast.error(e.message)
+      toast.error(describeApiError(e))
       setDeleting(false)
     }
   }
@@ -181,21 +190,21 @@ export default function CamDetailPage() {
           <h1 style={{ fontSize: 20, marginBottom: 4, wordBreak: 'break-all' }}>
             {displayCam.name || `Камера #${id}`}
           </h1>
-          {displayCam.name && (
+          {displayCam.name && !isUfanet && (
             <div style={{ fontSize: 12, color: colors.white[4], marginBottom: 4, wordBreak: 'break-all' }}>
               {displayCam.address || '—'}{displayCam.port ? `:${displayCam.port}` : ''}
               {displayCam.path || ''}
             </div>
           )}
           <span style={{ fontSize: 12, color: colors.white[3] }}>
-            id: {displayCam.id} · {displayCam.protocol || '—'}
+            id: {displayCam.id} · {isUfanet ? 'Уфанет' : displayCam.protocol || '—'}
           </span>
           {!current && <div role="status" style={{ fontSize: 12, color: colors.white[4], marginTop: 8 }}>Обновляем сведения о камере…</div>}
         </div>
         <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
           <Button onClick={() => navigate('/#cams')}>← к списку</Button>
           {canManage && <Toggle aria-label="Камера включена" checked={!!cam.enabled} onChange={() => setConfirmEnabled(true)} />}
-          {canManage && (
+          {canShare && (
             <Button
               onClick={() => {
                 setEditing((v) => !v)
@@ -234,9 +243,9 @@ export default function CamDetailPage() {
               />
             </Button>
             <Button
-              onClick={() => navigate(`/cams/${displayCam.id}/recordings`)}
-              disabled={!current || cam.record !== 1}
-              title={!current ? 'Архив станет доступен после обновления данных' : cam.record !== 1 ? 'Запись для этой камеры не настроена' : undefined}
+              to={`/cams/${displayCam.id}/recordings${isUfanet || cam?.record !== 1 ? '?archive=cloud' : ''}`}
+              disabled={!current}
+              title={!current ? 'Архив станет доступен после обновления данных' : undefined}
               style={{ color: colors.statuses.blue.text }}
             >
               Просмотр архива
@@ -244,9 +253,9 @@ export default function CamDetailPage() {
           </div>
         </DashCard>
 
-        {current && !editing && <MotionEventsCard camId={cam.id} canDelete={canManage} />}
+        {current && !isUfanet && !editing && <MotionEventsCard camId={cam.id} canDelete={canManage} />}
 
-        {current && !canManage && (
+        {current && !isUfanet && !canManage && (
           <DashCard>
             <CollapsibleSection key={cam.id} title="Настройки уведомлений">
               <PushSettings camId={cam.id} />
@@ -254,6 +263,8 @@ export default function CamDetailPage() {
             </CollapsibleSection>
           </DashCard>
         )}
+
+        {isUfanet && canShare && editing && <UfanetCameraShares camId={cam.id} />}
 
         {canManage && editing && (
           <DashCard>
@@ -470,7 +481,7 @@ export default function CamDetailPage() {
       </div>
 
       <ConfirmDialog
-        open={confirmDelete}
+        open={canManage && confirmDelete}
         title="Удалить камеру?"
         message="Активный видеопоток будет остановлен, камера будет удалена без возможности восстановления."
         onCancel={() => setConfirmDelete(false)}
@@ -479,7 +490,7 @@ export default function CamDetailPage() {
       />
 
       <ConfirmDialog
-        open={confirmEnabled}
+        open={canManage && confirmEnabled}
         title={cam?.enabled ? 'Выключить камеру?' : 'Включить камеру?'}
         message={
           cam?.enabled
@@ -492,7 +503,7 @@ export default function CamDetailPage() {
       />
 
       <ConfirmDialog
-        open={confirmSave}
+        open={canManage && confirmSave}
         title="Сохранить изменения камеры?"
         message="Настройки камеры будут обновлены."
         confirmLabel="Сохранить"
@@ -501,5 +512,28 @@ export default function CamDetailPage() {
         loading={saving}
       />
     </div>
+  )
+}
+
+function UfanetCameraShares({ camId }) {
+  const [sharing, setSharing] = useState(false)
+  const [refreshKey, setRefreshKey] = useState(0)
+
+  return (
+    <DashCard>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, marginBottom: 16 }}>
+        <h2 style={{ fontSize: 16 }}>Активные ссылки</h2>
+        <Button variant="accent" onClick={() => setSharing(true)}>Поделиться</Button>
+      </div>
+      <SharesManager deviceId={camId} deviceType="cams" refreshKey={refreshKey} />
+      <ShareLinkDialog
+        open={sharing}
+        camId={camId}
+        deviceType="cams"
+        type="stream"
+        onClose={() => setSharing(false)}
+        onCreated={() => setRefreshKey((value) => value + 1)}
+      />
+    </DashCard>
   )
 }

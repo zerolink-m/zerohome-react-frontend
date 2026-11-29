@@ -28,6 +28,6 @@ export function deleteMotionEvent(eventId) {
 
 // GET /v1/motion/events/{id}/photo принимает только Authorization (?token= на этом эндпоинте
 // не поддерживается), поэтому <img src> напрямую использовать нельзя — берём blob через fetch.
-export async function fetchMotionEventPhoto(eventId) {
-  return fetchAuthorizedBlob(`/motion/events/${eventId}/photo`)
+export function fetchMotionEventPhoto(eventId, rangeOptions) {
+  return fetchAuthorizedBlob(`/motion/events/${eventId}/photo`, rangeOptions)
 }

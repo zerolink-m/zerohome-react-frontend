@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { getPtz, setPtz } from '../../api/cams'
-import { ApiError } from '../../api/client'
+import { ApiError, describeApiError } from '../../api/client'
 import { CODES } from '../../api/codes'
 import { useToast } from '../../context/ToastContext'
 import Button from '../Button'
@@ -41,7 +41,7 @@ export default function PTZControl({ camId, authToken, onUnsupported }) {
         if (e instanceof ApiError && e.code === CODES.PTZ_NOT_CONFIGURED) {
           if (!cancelled) setNotConfigured(true)
         } else if (!cancelled) {
-          toast.error(e.message)
+          toast.error(describeApiError(e))
         }
       } finally {
         if (!cancelled) setLoading(false)
@@ -69,7 +69,7 @@ export default function PTZControl({ camId, authToken, onUnsupported }) {
       const p = await getPtz(camId, ptzOpts)
       if (requestGeneration === generation.current && commandWhenStarted === commandCount.current) setPos(p)
     } catch (e) {
-      if (requestGeneration === generation.current) toast.error(e.message)
+      if (requestGeneration === generation.current) toast.error(describeApiError(e))
     }
   }
 
@@ -86,7 +86,13 @@ export default function PTZControl({ camId, authToken, onUnsupported }) {
     setLocked(true)
     try {
       const confirmed = await setPtz(camId, next, ptzOpts)
-      if (requestGeneration === generation.current) setPos(confirmed ?? next)
+      if (requestGeneration === generation.current) {
+        setPos({
+          pan: confirmed?.pan ?? next.pan,
+          tilt: confirmed?.tilt ?? next.tilt,
+          zoom: confirmed?.zoom ?? next.zoom,
+        })
+      }
     } catch (e) {
       if (requestGeneration !== generation.current) return
       if (e instanceof ApiError && e.code === CODES.PTZ_LOCKED) {
@@ -94,7 +100,7 @@ export default function PTZControl({ camId, authToken, onUnsupported }) {
       } else if (e instanceof ApiError && e.code === CODES.PTZ_NOT_CONFIGURED) {
         setNotConfigured(true)
       } else {
-        toast.error(e.message)
+        toast.error(describeApiError(e))
       }
     } finally {
       if (requestGeneration === generation.current) {

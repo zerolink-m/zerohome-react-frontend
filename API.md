@@ -1,6 +1,16 @@
-# ZeroCams API (cursedapi v1.2)
+# ZeroCams API
 
-Base URL: `/v1`. JSON-ответы и общие соглашения соответствуют **cursedapi v1.2**; локальная копия спецификации находится в [`docs/cursedapi/`](docs/cursedapi/README.md). Описание ниже сверено с текущими `app/routers/**`, `app/schemas/**`, `app/deps/**` и `app/core/**`. Полный справочник кодов: [`docs/cursedapi/docs/codes.md`](docs/cursedapi/docs/codes.md).
+Клиент в [`src/api/`](src/api/) сверяется с **ZeroCams 5.2.1 / CursedAPI 1.2**, маршруты имеют префикс `/v1`. Источники контракта: [OpenAPI](https://zerohome.qpda.ru/cursedapi/zerocams/v1/openapi.json) и [Markdown](https://zerohome.qpda.ru/cursedapi/zerocams/v1/cursedapi.md).
+
+- Обычные методы возвращают соответствующий объект из `data`; списки дополнительно нормализуют `data.settings` для текущих экранов. `ApiError` сохраняет код, детали, данные и метаданные ошибки.
+- Bulk-методы принимают ID по порядку и возвращают массив или `{ succeeded, failed }` без преобразования. Для частичных операций передаётся `{ partial_allowed: true }` в `options` тела.
+- `getRecording` и URL файлов/снимков используют `recording.id`; `filename` — отдельное поле, в том числе в запросе выдачи ссылки.
+- URL облачного HLS-архива принимают `start` (Unix UTC) и `duration` (1–86400 секунд), используют токен сессии и не принимают share-токены. Live HLS, WebRTC и локальные записи — отдельные маршруты.
+- Интерфейс: провайдер выбирается через «Добавить соединение», локальный и облачный архивы доступны со страницы камеры, СКУД открывается отдельной командой в выключателях, а `/bulk` открывает панель массовых операций. Тесты клиента: `npm run test:api`.
+
+## Архив: прежний локальный справочник
+
+**Разделы ниже — историческая справка.** При расхождениях в маршрутах, кодах, лимитах или полях используйте OpenAPI и Markdown по ссылкам выше. Локальные общие материалы по CursedAPI находятся в [`docs/cursedapi/`](docs/cursedapi/README.md).
 
 Обозначения в таблицах эндпоинтов:
 

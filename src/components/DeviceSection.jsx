@@ -3,6 +3,7 @@ import { useToast } from '../context/ToastContext'
 import { SEARCH_COLUMNS, SEARCH_COLUMN_LABELS, DEFAULT_LIMIT } from '../api/pagination'
 import { useAuth } from '../context/AuthContext'
 import { loadListSnapshot, saveListSnapshot } from '../api/snapshots'
+import { flattenSwitches } from '../api/switches'
 import DashCard from './DashCard'
 import SearchBar from './SearchBar'
 import Pagination from './Pagination'
@@ -120,8 +121,10 @@ export default function DeviceSection({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filter, uid])
 
-  // Клиентская фильтрация по владельцу отключена - показываем все устройства
-  const items = dataUid === uid ? data.items : []
+  const items = useMemo(() => {
+    if (dataUid !== uid) return []
+    return type === 'switches' ? flattenSwitches(data.items) : data.items
+  }, [data.items, dataUid, type, uid])
   const positions = new Map(order.map((id, index) => [id, index]))
   const orderedItems = order.length ? [...items].sort((a, b) =>
     (positions.get(String(a.id)) ?? Infinity) - (positions.get(String(b.id)) ?? Infinity)) : items
