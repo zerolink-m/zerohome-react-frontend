@@ -18,6 +18,9 @@ export default defineConfig(({ mode }) => {
       target: ['es2020', 'edge88', 'firefox78', 'chrome87', 'safari14'],
       rolldownOptions: {
         output: {
+          assetFileNames: ({ names }) => /\.(?:woff2?|ttf|otf|eot)$/i.test(names[0] ?? '')
+            ? 'assets/[name][extname]'
+            : 'assets/[name]-[hash][extname]',
           codeSplitting: {
             groups: [
               { name: 'vendor-hls', test: /\/node_modules\/hls\.js\// },
