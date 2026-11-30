@@ -1,7 +1,7 @@
 {
   "name": "zerocams",
   "private": true,
-  "version": "5.0.3-Release",
+  "version": "5.0.4-Release",
   "type": "module",
   "engines": {
     "node": "^22.22.0 || >=24.0.0"
