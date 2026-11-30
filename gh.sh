@@ -26,9 +26,9 @@ class ReleaseError(Exception):
     pass
 
 
-def run(*args, ok=(0,), env=None, cwd=None, timeout=60):
+def run(*args, ok=(0,), env=None, timeout=60, capture=True):
     # Do not echo commands/URLs from errors (Git configuration can contain tokens).
-    result = subprocess.run(args, stdout=subprocess.PIPE, env=env, cwd=cwd, timeout=timeout)
+    result = subprocess.run(args, stdout=subprocess.PIPE if capture else None, env=env, timeout=timeout)
     if result.returncode not in ok:
         raise ReleaseError(f'{args[0]} command failed (exit {result.returncode}).')
     return result
@@ -290,38 +290,6 @@ def wait_ci(repo, sha, workflow_id, appear, wait):
     print(f'CI run {run_id}: test passed.', flush=True)
 
 
-def build_frontend(sha):
-    root = Path.cwd()
-    output = root / 'dist'
-    if output.is_symlink():
-        raise ReleaseError('dist must be a directory in the repository.')
-
-    print(f'Building frontend at {sha}.', flush=True)
-    with tempfile.TemporaryDirectory(prefix='zerocams-build-') as tmp:
-        source = Path(tmp) / 'source'
-        source.mkdir()
-        # Export the release commit using a separate index. The working tree may
-        # contain changes that were deliberately left out of the release.
-        env = dict(os.environ, GIT_INDEX_FILE=str(Path(tmp) / 'index'))
-        git('read-tree', sha, env=env)
-        git('checkout-index', '--all', f'--prefix={source}/', env=env)
-        for name in ('.env', '.env.local', '.env.production', '.env.production.local'):
-            config = root / name
-            target = source / name
-            if config.is_file() and not (target.exists() or target.is_symlink()):
-                shutil.copy2(config, target)
-
-        run('npm', 'ci', cwd=source, timeout=300)
-        result = run('npm', 'run', 'build', '--', '--outDir', str(output), '--emptyOutDir',
-                     cwd=source, timeout=300)
-        print(os.fsdecode(result.stdout).rstrip(), flush=True)
-
-    files = sorted(path for path in output.iterdir() if not path.name.startswith('.'))
-    if not files:
-        raise ReleaseError('The build output has no files to copy.')
-    return files
-
-
 def copy_enabled():
     if 'CPDIR' in os.environ:
         return os.environ['CPDIR'] == '1'
@@ -339,7 +307,7 @@ def main():
                              description='Release from main tracking origin/main, with an empty Git index. '
                                          'Run from the repository root. VERSION is X.Y.Z or vX.Y.Z; '
                                          f'{VERSION} is updated to X.Y.Z-Release. Without selection flags, opens a TTY menu. '
-                                         f'The release is built in dist and copied to {DEPLOY_DIR} when CPDIR=1.')
+                                         f'The published release archive is installed in {DEPLOY_DIR} when CPDIR=1.')
     release.add_argument('version', nargs='?', metavar='VERSION')
     select = release.add_mutually_exclusive_group()
     select.add_argument('--list', action='store_true', help='List selectable worktree changes; no network or writes.')
@@ -405,13 +373,9 @@ def main():
         result = run('gh', 'release', 'create', tag, '--repo', f'github.com/{repo}', '--target', sha,
                      '--title', tag, '--generate-notes')
         print(os.fsdecode(result.stdout).rstrip(), flush=True)
-        phase = 'Release was published. Inspect the local build before retrying.'
-        files = build_frontend(sha)
+        phase = 'Release was published. Check the release archive and deployment before retrying.'
         if copy_enabled():
-            phase = f'Release was published and built. Check the copy to {DEPLOY_DIR} before retrying.'
-            DEPLOY_DIR.mkdir(parents=True, exist_ok=True)
-            run('cp', '-r', '--', *files, f'{DEPLOY_DIR}/', timeout=300)
-            print(f'Built files copied to {DEPLOY_DIR}.', flush=True)
+            run('./control.sh', 'deploy-release', repo, tag, str(DEPLOY_DIR), timeout=750, capture=False)
     except (Exception, KeyboardInterrupt):
         print(f'{tag} ({sha}): {phase}', file=sys.stderr)
         raise

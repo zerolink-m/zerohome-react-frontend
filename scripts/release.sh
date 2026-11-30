@@ -13,7 +13,7 @@ REPO_ROOT="$(git -C "$SCRIPT_DIR/.." rev-parse --show-toplevel 2>/dev/null)" \
   || fail 'could not locate the git repository from scripts/release.sh'
 cd "$REPO_ROOT"
 
-for tool in git gh node npm cp mkdir grep; do
+for tool in git gh node npm grep; do
   command -v "$tool" >/dev/null 2>&1 || fail "required tool is missing: $tool"
 done
 
@@ -146,14 +146,6 @@ npm version "$VERSION" --no-git-tag-version \
   REMOTE_HEAD="$(current_remote_head "$BRANCH")"
   [[ "$REMOTE_HEAD" == "$HEAD_SHA" ]] \
     || fail "version commit was pushed, but origin/$BRANCH no longer points at $HEAD_SHA; inspect the branch before continuing"
-printf '[release] Building production bundle for %s at %s…\n' "$VERSION" "$HEAD_SHA"
-npm run build || fail 'production build failed; the pushed version-bump commit remains pending. The script will stop on rerun to avoid creating another bump; inspect and resume this version manually.'
-[[ -d dist ]] || fail 'build completed without creating dist/'
-
-shopt -s nullglob
-BUILD_FILES=(dist/*)
-[[ ${#BUILD_FILES[@]} -gt 0 ]] || fail 'dist/ is empty; no release was published'
-
 printf '[release] Publishing GitHub Release %s…\n' "$VERSION"
 gh release create "$VERSION" \
   --title "ZeroCams $VERSION" \
@@ -162,10 +154,8 @@ gh release create "$VERSION" \
   || fail "GitHub Release creation failed; version $VERSION remains pending. The script will stop on rerun to avoid creating another bump; resolve the release issue and resume this version manually"
 
 DESTINATION='/var/www/zerocams'
-printf '[release] Ensuring deployment directory exists: %s\n' "$DESTINATION"
-mkdir -p -- "$DESTINATION" || fail "release $VERSION was published, but the deployment directory could not be created: $DESTINATION"
-printf '[release] Copying dist/ into %s…\n' "$DESTINATION"
-cp -r -- "${BUILD_FILES[@]}" "$DESTINATION/" \
-  || fail "release $VERSION was published, but copying dist/ failed; check permissions for $DESTINATION"
+REPOSITORY="$(gh repo view --json nameWithOwner --jq .nameWithOwner)"
+"$REPO_ROOT/control.sh" deploy-release "$REPOSITORY" "$VERSION" "$DESTINATION" \
+  || fail "release $VERSION is published, but its GitHub archive could not be installed"
 
-printf '[release] Release %s published from %s and dist/ copied to %s.\n' "$VERSION" "$HEAD_SHA" "$DESTINATION"
+printf '[release] Release %s published from %s and installed in %s.\n' "$VERSION" "$HEAD_SHA" "$DESTINATION"
