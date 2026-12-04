@@ -128,6 +128,7 @@ export default function DeviceSection({
   const positions = new Map(order.map((id, index) => [id, index]))
   const orderedItems = order.length ? [...items].sort((a, b) =>
     (positions.get(String(a.id)) ?? Infinity) - (positions.get(String(b.id)) ?? Infinity)) : items
+  const canReorder = Boolean(orderKey && (items.length > 1 || order.length > 0))
 
   function saveOrder(ids) {
     setCardOrder({ key: orderKey, ids })
@@ -167,6 +168,7 @@ export default function DeviceSection({
       >
         <button
           type="button"
+          className="section-toggle"
           aria-expanded={open}
           aria-controls={contentId}
           onClick={() => setOpen((v) => !v)}
@@ -178,7 +180,7 @@ export default function DeviceSection({
             display: 'flex',
             alignItems: 'center',
             gap: 10,
-            padding: 0,
+            padding: '4px 0',
             fontFamily: 'inherit',
           }}
         >
@@ -190,7 +192,7 @@ export default function DeviceSection({
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
           {headerAction}
           {iconSrc && (
-            <MaskIcon src={iconSrc} size={22} color="var(--w70)" />
+            <MaskIcon src={iconSrc} size={22} color="var(--w70)" className="hide-mobile" />
           )}
         </div>
       </div>
@@ -199,30 +201,34 @@ export default function DeviceSection({
       {open && (
         <>
           <SearchBar
+            compact
             columns={SEARCH_COLUMNS[type]}
             labels={SEARCH_COLUMN_LABELS[type]}
             appliedFilter={filter}
             onSearch={(patch) => setFilter((f) => ({ ...f, offset: 0, search_method: null, ...patch }))}
-          />
+          >
+            {!gate.busy && canReorder && (
+              <Button small aria-pressed={orderMode} onClick={() => setOrderMode((mode) => !mode)}>Порядок карточек</Button>
+            )}
+          </SearchBar>
 
           {gate.busy ? (
             <PageLoader gate={gate} compact onRetry={() => setFilter((f) => ({ ...f }))} />
           ) : (
             <>
               {items.length === 0 && (
-                <div style={{ fontSize: 13, color: colors.white[4], marginBottom: 12 }}>{emptyText}</div>
+                <div style={{ fontSize: 13, color: 'var(--muted-text)', marginBottom: 12 }}>{emptyText}</div>
               )}
-              {orderKey && (items.length > 1 || order.length > 0) && (
+              {canReorder && orderMode && (
                 <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-                  <Button small aria-pressed={orderMode} onClick={() => setOrderMode((mode) => !mode)}>Порядок карточек</Button>
-                  {orderMode && <Button small disabled={!order.length} onClick={() => {
+                  <Button small disabled={!order.length} onClick={() => {
                     const saved = saveOrder([])
                     setOrderMessage(saved ? 'Восстановлен исходный порядок.' : 'Порядок сброшен только на этой странице.')
-                  }}>Сбросить порядок</Button>}
-                  {orderMode && <span style={{ fontSize: '0.75rem', color: 'var(--muted-text)' }}>Перемещайте карточки на текущей странице. Порядок сохраняется в этом браузере.</span>}
-                  <span role="status" className="sr-only">{orderMessage}</span>
+                  }}>Сбросить порядок</Button>
+                  <span style={{ fontSize: '0.75rem', color: 'var(--muted-text)' }}>Перемещайте карточки на текущей странице. Порядок сохраняется в этом браузере.</span>
                 </div>
               )}
+              {orderKey && <span role="status" className="sr-only">{orderMessage}</span>}
               <div
                 style={{
                   display: 'grid',

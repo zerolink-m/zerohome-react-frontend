@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru">
+<html lang="ru" data-appearance="modern">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -15,6 +15,9 @@
       // Анти-вспышка (FOUC): выставляем тему на <html> ДО отрисовки React.
       (function () {
         try {
+          if (localStorage.getItem('zc-appearance') === 'legacy') {
+            document.documentElement.setAttribute('data-appearance', 'legacy')
+          }
           var t = localStorage.getItem('zc-theme')
           if (t !== 'light' && t !== 'dark') {
             t =

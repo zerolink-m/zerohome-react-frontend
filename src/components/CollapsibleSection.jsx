@@ -27,6 +27,7 @@ export default function CollapsibleSection({ title, defaultOpen = false, count, 
     <div>
       <button
         type="button"
+        className="section-toggle"
         aria-expanded={open}
         aria-controls={contentId}
         onClick={toggle}

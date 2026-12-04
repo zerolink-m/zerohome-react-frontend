@@ -1,7 +1,6 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef } from 'react'
 import { matchPath, Routes, Route, useLocation } from 'react-router'
 import { timedImport, tlog } from './utils/timingsLog'
-import { orbTR, orbBL } from './styles/tokens'
 import ToastContainer from './components/ToastContainer'
 import ProtectedRoute from './components/ProtectedRoute'
 import PublicOnlyRoute from './components/PublicOnlyRoute'
@@ -96,9 +95,6 @@ export default function App() {
   }, [location.pathname])
   return (
     <>
-      <div style={orbTR} />
-      <div style={orbBL} />
-
       <RouteErrorBoundary pathname={location.pathname}>
       <Suspense fallback={<RouteFallback />}>
       <RouteContent pathname={location.pathname} previousPath={previousPath}>

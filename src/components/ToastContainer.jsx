@@ -16,43 +16,47 @@ function ToastItem({ toast, onClose }) {
 
   return (
     <div
-      onClick={onClose}
+      className="app-toast"
       style={{
-        background: scheme.bg,
         border: `1px solid ${scheme.border}`,
         color: scheme.text,
         borderRadius: 14,
-        backdropFilter: 'blur(20px)',
-        boxShadow: '0 8px 32px rgba(0,0,0,0.4)',
+        boxShadow: 'var(--toast-shadow)',
         maxWidth: 340,
         padding: '12px 16px',
         fontSize: 12,
-        cursor: 'pointer',
         opacity: visible ? 1 : 0,
         transform: visible ? 'translateY(0)' : 'translateY(12px)',
-        transition: '0.35s ease',
       }}
     >
-      {toast.message}
+      <span>{toast.message}</span>
+      <button type="button" className="toast-close" aria-label="Закрыть уведомление" onClick={onClose}>×</button>
     </div>
   )
 }
 
 export default function ToastContainer() {
-  const { toasts, remove } = useToast()
+  const { toasts, announcement, remove } = useToast()
 
   return (
     <div
       style={{
         position: 'fixed',
-        bottom: 24,
-        right: 24,
+        bottom: 16,
+        right: 16,
+        maxWidth: 'calc(100% - 32px)',
         display: 'flex',
         flexDirection: 'column',
         gap: 10,
         zIndex: 100,
       }}
     >
+      <div className="sr-only" role="alert">
+        {announcement?.type === 'error' && <span key={announcement.id}>{announcement.message}</span>}
+      </div>
+      <div className="sr-only" role="status">
+        {announcement && announcement.type !== 'error' && <span key={announcement.id}>{announcement.message}</span>}
+      </div>
       {toasts.map((t) => (
         <ToastItem key={t.id} toast={t} onClose={() => remove(t.id)} />
       ))}

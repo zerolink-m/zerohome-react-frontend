@@ -28,30 +28,6 @@ export const colors = {
   },
 }
 
-export const orbTR = {
-  position: 'fixed',
-  top: '-20%',
-  right: '-10%',
-  width: 600,
-  height: 600,
-  borderRadius: '50%',
-  background: 'var(--orb-1)',
-  pointerEvents: 'none',
-  zIndex: 0,
-}
-
-export const orbBL = {
-  position: 'fixed',
-  bottom: '-20%',
-  left: '-10%',
-  width: 500,
-  height: 500,
-  borderRadius: '50%',
-  background: 'var(--orb-2)',
-  pointerEvents: 'none',
-  zIndex: 0,
-}
-
 export const fonts = {
   logo: 'Syne, sans-serif',
   mono: "'JetBrains Mono', monospace",
@@ -73,10 +49,8 @@ const T = {
     color: 'var(--text)',
   },
   label: {
-    fontSize: '0.6875rem',
-    fontFamily: fonts.mono,
-    textTransform: 'uppercase',
-    letterSpacing: '0.12em',
+    fontSize: '0.875rem',
+    fontWeight: 500,
     color: 'var(--muted-text)',
     display: 'block',
     marginBottom: 8,
@@ -84,25 +58,19 @@ const T = {
 
   glassCard: {
     background: 'var(--card-bg)',
-    border: `1px solid ${colors.white[8]}`,
+    border: '1px solid var(--card-border)',
     borderRadius: 'var(--card-radius)',
-    backdropFilter: 'blur(20px)',
-    boxShadow: 'var(--card-shadow)',
     padding: 48,
     maxWidth: 440,
     width: '100%',
-    animation: 'fadeIn 0.8s ease',
     position: 'relative',
     zIndex: 1,
   },
   dashCard: {
     background: 'var(--card-bg)',
-    border: `1px solid ${colors.white[8]}`,
+    border: '1px solid var(--card-border)',
     borderRadius: 'var(--card-radius)',
-    backdropFilter: 'blur(20px)',
-    boxShadow: 'var(--card-shadow)',
     padding: 24,
-    animation: 'fadeIn 0.25s ease',
     position: 'relative',
   },
 
@@ -116,7 +84,7 @@ const T = {
     letterSpacing: '0.04em',
     fontFamily: fonts.mono,
     cursor: 'pointer',
-    transition: '0.25s ease',
+    transition: 'background-color 160ms ease, border-color 160ms ease, box-shadow 160ms ease',
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
@@ -133,8 +101,7 @@ const T = {
     color: colors.statuses.red.text,
   },
   btnHover: {
-    transform: 'translateY(-2px)',
-    boxShadow: 'var(--btn-hover-shadow)',
+    boxShadow: 'inset 0 0 0 100px var(--w06)',
   },
   btnDisabled: {
     opacity: 0.6,
@@ -142,7 +109,7 @@ const T = {
   },
   btnSmall: {
     padding: '8px 14px',
-    fontSize: '0.6875rem',
+    fontSize: '0.75rem',
   },
 
   input: {
@@ -154,7 +121,7 @@ const T = {
     fontSize: '0.875rem',
     fontFamily: fonts.mono,
     width: '100%',
-    transition: '0.25s ease',
+    transition: 'background-color 160ms ease, border-color 160ms ease, box-shadow 160ms ease',
     outline: 'none',
   },
   inputFocus: {

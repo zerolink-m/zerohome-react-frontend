@@ -1,10 +1,11 @@
-import { createContext, useCallback, useContext, useEffect, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useState } from 'react'
 
 const ThemeContext = createContext(null)
 
 const STORAGE_KEY = 'zc-theme'
 const STORAGE_KEY_MODE = 'zc-theme-mode'
 const STORAGE_KEY_CUSTOM = 'zc-theme-custom'
+const STORAGE_KEY_APPEARANCE = 'zc-appearance'
 const STORAGE_KEY_PERFORMANCE = 'zc-performance-mode'
 const STORAGE_KEY_ZOOM = 'zc-zoom-optimization'
 const STORAGE_KEY_PREFERRED_STREAM = 'zc-preferred-stream-format'
@@ -34,6 +35,13 @@ function getInitialThemeMode() {
     if (['light', 'dark', 'system', 'custom'].includes(stored)) return stored
   } catch {}
   return 'system'
+}
+
+function getInitialAppearance() {
+  try {
+    if (localStorage.getItem(STORAGE_KEY_APPEARANCE) === 'legacy') return 'legacy'
+  } catch {}
+  return 'modern'
 }
 
 const DEFAULT_CUSTOM_THEME = {
@@ -86,9 +94,15 @@ export function ThemeProvider({ children }) {
   const [theme, setThemeState] = useState(getInitialTheme)
   const [themeMode, setThemeModeState] = useState(getInitialThemeMode)
   const [customTheme, setCustomThemeState] = useState(getInitialCustomTheme)
+  const [appearance, setAppearance] = useState(getInitialAppearance)
   const [performanceMode, setPerformanceModeState] = useState(getInitialPerformanceMode)
   const [zoomOptimization, setZoomOptimizationState] = useState(getInitialZoomOptimization)
   const [preferredStreamFormat, setPreferredStreamFormatState] = useState(getInitialPreferredStreamFormat)
+
+  useLayoutEffect(() => {
+    document.documentElement.dataset.appearance = appearance
+    try { localStorage.setItem(STORAGE_KEY_APPEARANCE, appearance) } catch {}
+  }, [appearance])
 
   // Слушатель системной темы
   useEffect(() => {
@@ -203,6 +217,8 @@ export function ThemeProvider({ children }) {
     setThemeMode,
     customTheme,
     setCustomTheme,
+    appearance,
+    setAppearance,
     performanceMode,
     setPerformanceMode,
     zoomOptimization,

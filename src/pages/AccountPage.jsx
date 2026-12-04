@@ -36,7 +36,11 @@ export default function AccountPage() {
     navigate('/login')
   }
   const toast = useToast()
-  const { theme, setTheme, themeMode, setThemeMode, customTheme, setCustomTheme, performanceMode, setPerformanceMode, zoomOptimization, setZoomOptimization, preferredStreamFormat, setPreferredStreamFormat } = useTheme()
+  const {
+    themeMode, setThemeMode, customTheme, setCustomTheme, appearance, setAppearance,
+    performanceMode, setPerformanceMode, zoomOptimization, setZoomOptimization,
+    preferredStreamFormat, setPreferredStreamFormat,
+  } = useTheme()
 
   const [form, setForm] = useState({ name: '', surname: '', password: '' })
   const [saving, setSaving] = useState(false)
@@ -485,6 +489,20 @@ export default function AccountPage() {
       <div>
         <h2 style={{ fontSize: 16, marginBottom: 16 }}>Оформление</h2>
         <DashCard>
+          <div style={{ marginBottom: 20 }}>
+            <div id={`${settingsId}-appearance`} style={{ fontSize: '0.8125rem', color: 'var(--muted-text)', marginBottom: 12 }}>
+              Вариант оформления
+            </div>
+            <div role="group" aria-labelledby={`${settingsId}-appearance`} style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+              <Button variant={appearance === 'modern' ? 'accent' : 'default'} aria-pressed={appearance === 'modern'} onClick={() => setAppearance('modern')}>
+                Новый вариант
+              </Button>
+              <Button variant={appearance === 'legacy' ? 'accent' : 'default'} aria-pressed={appearance === 'legacy'} onClick={() => setAppearance('legacy')}>
+                Старый вариант
+              </Button>
+            </div>
+          </div>
+
           <div style={{ marginBottom: 20 }}>
             <div id={`${settingsId}-theme`} style={{ fontSize: '0.8125rem', color: 'var(--muted-text)', marginBottom: 12 }}>
               Режим темы

@@ -83,6 +83,9 @@ export default function CamMultiViewPage() {
   const gate = useLoadGate(loading, loadError)
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [isFullscreen, setIsFullscreen] = useState(false)
+  const pageRef = useRef(null)
+  const sidebarToggleRef = useRef(null)
+  const fullscreenToggleRef = useRef(null)
 
   const [{ grid, slots }, setLayout] = useState(() => (
     searchParams.has('grid') || searchParams.has('slots') ? parseQuery(searchParams) : normalizeLayout(loadFromStorage())
@@ -233,22 +236,32 @@ export default function CamMultiViewPage() {
 
   function toggleFullscreen() {
     if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen().then(() => {
-        setIsFullscreen(true)
-      }).catch(err => {
+      if (!pageRef.current?.requestFullscreen) {
+        toast.error('Браузер не поддерживает полноэкранный режим')
+        return
+      }
+      pageRef.current.requestFullscreen().catch(() => {
         toast.error('Не удалось войти в полноэкранный режим')
       })
     } else {
-      document.exitFullscreen().then(() => {
-        setIsFullscreen(false)
+      document.exitFullscreen().catch(() => {
+        toast.error('Не удалось выйти из полноэкранного режима')
       })
     }
+  }
+
+  function toggleCameraList() {
+    const restoreFocus = sidebarToggleRef.current?.matches(':focus-visible')
+    setSidebarOpen(open => !open)
+    if (restoreFocus) requestAnimationFrame(() => sidebarToggleRef.current?.focus())
   }
 
   // Отслеживаем выход из fullscreen по ESC
   useEffect(() => {
     function handleFullscreenChange() {
-      setIsFullscreen(!!document.fullscreenElement)
+      const active = document.fullscreenElement === pageRef.current
+      setIsFullscreen(active)
+      requestAnimationFrame(() => fullscreenToggleRef.current?.focus({ preventScroll: true }))
     }
 
     document.addEventListener('fullscreenchange', handleFullscreenChange)
@@ -262,20 +275,20 @@ export default function CamMultiViewPage() {
   }
 
   return (
-    <div style={{ padding: isFullscreen ? 0 : 24, display: 'flex', flexDirection: 'column', gap: isFullscreen ? 0 : 24, height: '100vh', overflow: 'hidden' }}>
+    <div ref={pageRef} className={isFullscreen ? 'multi-view is-fullscreen' : 'multi-view'}>
       {/* Заголовок и настройки - скрываем в fullscreen */}
       {!isFullscreen && (
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 16 }}>
+        <div className="multi-view-header">
           <h1 style={{ fontSize: 24, margin: 0 }}>Multi-View</h1>
-          <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+          <div className="multi-view-controls">
             <SelectField
               label="Сетка"
               value={grid}
               onChange={(e) => changeGrid(e.target.value)}
               options={GRID_OPTIONS}
-              style={{ minWidth: 150 }}
+              style={{ marginBottom: 0 }}
             />
-            <Button onClick={toggleFullscreen}>
+            <Button ref={fullscreenToggleRef} onClick={toggleFullscreen}>
               Полный экран
             </Button>
             <Button onClick={() => navigate('/')}>Назад</Button>
@@ -283,51 +296,41 @@ export default function CamMultiViewPage() {
         </div>
       )}
 
-      {!isFullscreen && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center' }}>
-        <SelectField label="Куда поставить камеру" value={targetSlot} onChange={(event) => setTargetSlot(event.target.value)} options={[{ value: '', label: 'Первый свободный слот' }, ...slotOptions]} />
-        <SelectField label="Какую камеру переставить" value={sourceSlot} onChange={(event) => setSourceSlot(event.target.value)} options={[{ value: '', label: 'Выберите слот' }, ...slotOptions.filter((_, index) => slots[index] != null)]} />
-        <Button small disabled={sourceSlot === '' || targetSlot === '' || sourceSlot === targetSlot} onClick={() => placeCamera(slots[Number(sourceSlot)], Number(targetSlot), Number(sourceSlot))}>
-          Переставить
-        </Button>
-      </div>}
+      {!isFullscreen && (
+        <div className="multi-view-controls">
+          <SelectField label="Куда поставить камеру" style={{ marginBottom: 0 }} value={targetSlot} onChange={(event) => setTargetSlot(event.target.value)} options={[{ value: '', label: 'Первый свободный слот' }, ...slotOptions]} />
+          {usedCamIds.size > 0 && (
+            <>
+              <SelectField label="Какую камеру переставить" style={{ marginBottom: 0 }} value={sourceSlot} onChange={(event) => setSourceSlot(event.target.value)} options={[{ value: '', label: 'Выберите слот' }, ...slotOptions.filter((_, index) => slots[index] != null)]} />
+              <Button small disabled={sourceSlot === '' || targetSlot === '' || sourceSlot === targetSlot} onClick={() => placeCamera(slots[Number(sourceSlot)], Number(targetSlot), Number(sourceSlot))}>
+                Переставить
+              </Button>
+            </>
+          )}
+        </div>
+      )}
 
       {/* Основной контент */}
-      <div style={{ display: 'flex', gap: isFullscreen ? 0 : 24, flex: 1, overflow: 'hidden', position: 'relative' }}>
+      <div className="multi-view-content">
         {/* Список доступных камер - скрываем в fullscreen */}
         {!isFullscreen && (sidebarOpen ? (
-          <div
-            style={{
-              width: "clamp(200px, 28vw, 280px)",
-              background: 'var(--card-bg)',
-              border: '1px solid var(--card-border)',
-              borderRadius: 16,
-              padding: 16,
-              overflowY: 'auto',
-              display: 'flex',
-              flexDirection: 'column',
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-              <h3 style={{ fontSize: 14, margin: 0, color: 'var(--text)' }}>
+          <div className="multi-view-sidebar">
+            <div className="multi-view-sidebar-header">
+              <h2 style={{ fontSize: 14, margin: 0 }}>
                 Доступные камеры
-              </h3>
+              </h2>
               <button
+                ref={sidebarToggleRef}
                 type="button"
+                className="multi-view-list-toggle"
                 aria-label="Свернуть список камер"
-                onClick={() => setSidebarOpen(false)}
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  color: 'var(--w70)',
-                  cursor: 'pointer',
-                  fontSize: 16,
-                  padding: 4,
-                }}
+                aria-expanded="true"
+                onClick={toggleCameraList}
               >
-                ◀
+                <span aria-hidden="true">−</span>
               </button>
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div className="multi-view-camera-list">
               {availableCams.map(cam => (
                 <button
                   key={cam.id}
@@ -337,53 +340,35 @@ export default function CamMultiViewPage() {
                   onClick={() => handleAddCamera(cam.id)}
                   onDragStart={() => handleDragStartFromList(cam.id)}
                   onDragEnd={clearDrag}
-                  style={{
-                    padding: 12,
-                    background: 'var(--w05)',
-                    borderRadius: 10,
-                    cursor: 'pointer',
-                    fontSize: 13,
-                    textAlign: 'start',
-                    color: 'var(--text)',
-                    border: '1px solid var(--w15)',
-                    transition: 'all 0.2s',
-                  }}
-                  onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--w10)')}
-                  onMouseLeave={(e) => (e.currentTarget.style.background = 'var(--w05)')}
+                  className="multi-view-add-camera"
                 >
                   {cam.name || `Камера ${cam.id}`}
                 </button>
               ))}
               {availableCams.length === 0 && (
                 <div style={{ fontSize: 12, color: 'var(--w70)', textAlign: 'center', padding: 16 }}>
-                  Все камеры использованы
+                  Нет доступных камер
                 </div>
               )}
             </div>
           </div>
         ) : (
           <button
+            ref={sidebarToggleRef}
             type="button"
-            aria-label="Раскрыть список камер"
-            onClick={() => setSidebarOpen(true)}
-            style={{
-              width: 40,
-              background: 'var(--card-bg)',
-              borderRadius: 16,
-              border: '1px solid var(--card-border)',
-              color: 'var(--w70)',
-              cursor: 'pointer',
-              fontSize: 16,
-              padding: 8,
-            }}
+            className="multi-view-list-toggle multi-view-list-closed"
+            aria-expanded="false"
+            onClick={toggleCameraList}
           >
-            ▶
+            <span aria-hidden="true">+</span> Список камер
           </button>
         ))}
 
         {/* Плавающая кнопка выхода из fullscreen */}
         {isFullscreen && (
           <button
+            ref={fullscreenToggleRef}
+            type="button"
             onClick={toggleFullscreen}
             style={{
               position: 'fixed',
@@ -395,6 +380,7 @@ export default function CamMultiViewPage() {
               borderRadius: 8,
               color: '#fff', // кнопка на тёмной подложке поверх видео в любой теме
               fontSize: 12,
+              minHeight: 44,
               padding: '8px 16px',
               cursor: 'pointer',
               backdropFilter: 'blur(10px)',
@@ -405,96 +391,85 @@ export default function CamMultiViewPage() {
         )}
 
         {/* Сетка просмотра */}
-        <div
-          ref={areaRef}
-          style={{
-            flex: 1,
-            minWidth: 0,
-            minHeight: 0,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            overflow: 'hidden',
-          }}
-        >
-        <div
-          style={{
-            width: gridW,
-            height: gridH,
-            display: 'grid',
-            gridTemplateColumns: `repeat(${gridSize}, minmax(0, 1fr))`,
-            gridTemplateRows: `repeat(${gridSize}, minmax(0, 1fr))`,
-            gap,
-          }}
-        >
-          {Array.from({ length: totalSlots }).map((_, index) => {
-            const camId = slots[index]
-            const cam = cams.find(c => c.id === camId)
+        <div ref={areaRef} className="multi-view-area">
+          <div
+            className="multi-view-grid"
+            style={{
+              '--multi-view-grid-width': `${gridW}px`,
+              '--multi-view-grid-height': `${gridH}px`,
+              display: 'grid',
+              gridTemplateColumns: `repeat(${gridSize}, minmax(0, 1fr))`,
+              gridTemplateRows: `repeat(${gridSize}, minmax(0, 1fr))`,
+              gap,
+            }}
+          >
+            {Array.from({ length: totalSlots }).map((_, index) => {
+              const camId = slots[index]
+              const cam = cams.find(c => c.id === camId)
 
-            return (
-              <div
-                key={index}
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={() => handleDrop(index)}
-                style={{
-                  background: 'var(--card-bg)',
-                  borderRadius: isFullscreen ? 0 : 14,
-                  border: isFullscreen && cam ? 'none' : `2px dashed ${cam ? colors.white[2] : colors.white[15]}`,
-                  position: 'relative',
-                  minWidth: 0,
-                  minHeight: 0,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  overflow: 'hidden',
-                }}
-              >
-                {cam ? (
-                  <>
-                    <div
-                      draggable
-                      onDragStart={() => handleDragStartFromSlot(index, camId)}
-                      onDragEnd={clearDrag}
-                      style={{
-                        position: 'absolute',
-                        inset: 0,
-                        cursor: 'grab',
-                      }}
-                      onMouseDown={(e) => e.currentTarget.style.cursor = 'grabbing'}
-                      onMouseUp={(e) => e.currentTarget.style.cursor = 'grab'}
-                    >
-                      <VideoStreamUniversal key={camId} camId={camId} authToken={accessToken} latencyOverlay />
-                    </div>
-                    <button
-                      type="button"
-                      aria-label={`Убрать камеру из слота ${index + 1}`}
-                      onClick={() => handleRemoveFromSlot(index)}
-                      style={{
-                        position: 'absolute',
-                        top: 8,
-                        right: 8,
-                        background: 'rgba(0,0,0,0.7)',
-                        border: '1px solid rgba(255,255,255,0.15)',
-                        borderRadius: 6,
-                        color: colors.statuses.red.text,
-                        fontSize: 11,
-                        padding: '4px 8px',
-                        cursor: 'pointer',
-                        zIndex: 10,
-                      }}
-                    >
-                      ✕
-                    </button>
-                  </>
-                ) : (
-                  <div style={{ fontSize: 12, color: 'var(--w55)', textAlign: 'center', padding: 16 }}>
-                    Слот {index + 1}. Выберите его и нажмите на камеру в списке.
-                  </div>
-                )}
-              </div>
-            )
-          })}
-        </div>
+              return (
+                <div
+                  key={index}
+                  className="multi-view-slot"
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={() => handleDrop(index)}
+                  style={{
+                    background: 'var(--card-bg)',
+                    borderRadius: isFullscreen ? 0 : 14,
+                    border: isFullscreen && cam ? 'none' : `2px dashed ${cam ? colors.white[2] : colors.white[15]}`,
+                    position: 'relative',
+                    minWidth: 0,
+                    minHeight: 0,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    overflow: 'hidden',
+                  }}
+                >
+                  {cam ? (
+                    <>
+                      <div
+                        draggable
+                        onDragStart={() => handleDragStartFromSlot(index, camId)}
+                        onDragEnd={clearDrag}
+                        style={{
+                          position: 'absolute',
+                          inset: 0,
+                          cursor: 'grab',
+                        }}
+                        onMouseDown={(e) => e.currentTarget.style.cursor = 'grabbing'}
+                        onMouseUp={(e) => e.currentTarget.style.cursor = 'grab'}
+                      >
+                        <VideoStreamUniversal key={camId} camId={camId} authToken={accessToken} latencyOverlay />
+                      </div>
+                      <button
+                        type="button"
+                        className="multi-view-remove"
+                        aria-label={`Убрать камеру из слота ${index + 1}`}
+                        onClick={() => handleRemoveFromSlot(index)}
+                        style={{
+                          position: 'absolute',
+                          top: 4,
+                          right: 4,
+                          background: 'rgba(0,0,0,0.7)',
+                          border: '1px solid rgba(255,255,255,0.15)',
+                          borderRadius: 6,
+                          color: colors.statuses.red.text,
+                          fontSize: 11,
+                          cursor: 'pointer',
+                          zIndex: 10,
+                        }}
+                      >
+                        ✕
+                      </button>
+                    </>
+                  ) : (
+                    <span className="multi-view-empty-slot">Слот {index + 1}</span>
+                  )}
+                </div>
+              )
+            })}
+          </div>
         </div>
       </div>
     </div>

@@ -8,13 +8,6 @@ import ConfirmDialog from '../ConfirmDialog'
 import { useLoadGate } from '../../hooks/useLoadGate'
 import PageLoader from '../PageLoader'
 
-const OBJECT_TYPE_EMOJI = {
-  person: '🚶',
-  dog: '🐕',
-  cat: '🐈',
-  car: '🚗'
-}
-
 const OBJECT_TYPE_LABEL = {
   person: 'Человек',
   dog: 'Собака',
@@ -122,7 +115,6 @@ export default function MotionEventsList({ camId, canDelete }) {
                 </div>
                 <div className="motion-event-info">
                   <div className="motion-event-type">
-                    <span className="emoji">{OBJECT_TYPE_EMOJI[event.object_type]}</span>
                     <span className="label">{OBJECT_TYPE_LABEL[event.object_type]}</span>
                   </div>
                   <div className="motion-event-time">

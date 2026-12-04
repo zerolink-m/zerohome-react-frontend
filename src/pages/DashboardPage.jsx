@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { Link } from 'react-router'
 import { useAuth } from '../context/AuthContext'
 import { listCams } from '../api/cams'
 import { listSwitches } from '../api/switches'
@@ -25,25 +25,11 @@ const SECTION_IDS = ['cams', 'switches', 'connections']
 
 export default function DashboardPage() {
   const { uid } = useAuth()
-  const navigate = useNavigate()
   // Меняется при клике по логотипу на главной: секции перемонтируются и заново грузят данные.
   const refreshKey = useDashboardRefreshKey()
   // Форсированное раскрытие секции по hash: sectionId либо null.
   const [forceOpen, setForceOpen] = useState(null)
   const scrolledForRef = useRef(null)
-  const [isLargeScreen, setIsLargeScreen] = useState(false)
-
-  // Определяем большой экран
-  useEffect(() => {
-    const checkScreenSize = () => {
-      setIsLargeScreen(window.innerWidth >= 700)
-    }
-
-    checkScreenSize()
-    window.addEventListener('resize', checkScreenSize)
-
-    return () => window.removeEventListener('resize', checkScreenSize)
-  }, [])
 
   const applyHash = useCallback(() => {
     const hash = (window.location.hash || '').replace(/^#/, '')
@@ -67,9 +53,9 @@ export default function DashboardPage() {
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 24 }}>
+      <div className="dashboard-header">
         <h1 style={{ fontSize: 20, margin: 0 }}>Устройства</h1>
-        <Button to="/bulk" small style={{ minHeight: 44 }}>Массовые операции</Button>
+        <Link to="/bulk" className="dashboard-bulk-action">Массовые операции</Link>
       </div>
 
       <DeviceSection
@@ -86,17 +72,7 @@ export default function DashboardPage() {
         emptyText="Камеры не найдены"
         iconSrc="/static-a-content/icons/cams.svg"
         forceOpen={forceOpen === 'cams'}
-        headerAction={
-          isLargeScreen && (
-            <Button
-              small
-              onClick={() => navigate('/cams/multi-view')}
-              style={{ fontSize: 11 }}
-            >
-              Multi-View
-            </Button>
-          )
-        }
+        headerAction={<Button small to="/cams/multi-view" className="multi-view-open">Multi-View</Button>}
       />
 
       {/* Выключатели показываем ТОЛЬКО текущего пользователя (даже для admin).

@@ -6,10 +6,12 @@ let idCounter = 0
 
 export function ToastProvider({ children }) {
   const [toasts, setToasts] = useState([])
+  const [announcement, setAnnouncement] = useState(null)
   const timers = useRef({})
 
   const remove = useCallback((id) => {
     setToasts((list) => list.filter((t) => t.id !== id))
+    setAnnouncement((current) => current?.id === id ? null : current)
     clearTimeout(timers.current[id])
     delete timers.current[id]
   }, [])
@@ -17,7 +19,9 @@ export function ToastProvider({ children }) {
   const show = useCallback(
     (type, message) => {
       const id = ++idCounter
-      setToasts((list) => [...list, { id, type, message }])
+      const toast = { id, type, message }
+      setToasts((list) => [...list, toast])
+      setAnnouncement(toast)
       timers.current[id] = setTimeout(() => remove(id), 4000)
       return id
     },
@@ -26,6 +30,7 @@ export function ToastProvider({ children }) {
 
   const value = {
     toasts,
+    announcement,
     show,
     remove,
     error: (msg) => show('error', msg),

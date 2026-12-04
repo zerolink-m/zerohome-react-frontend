@@ -19,8 +19,9 @@ const inputStyle = {
 
 // columns — whitelist доступных полей поиска для конкретного эндпоинта (users/sessions/cams)
 // labels — необязательная карта {column: человекочитаемое название} для этих же колонок
-export default function SearchBar({ columns, labels, onSearch, appliedFilter }) {
-  const [column, setColumn] = useState(appliedFilter?.search_column || columns[0])
+export default function SearchBar({ columns, labels, onSearch, appliedFilter, compact = false, children }) {
+  const defaultColumn = compact && columns.includes('name') ? 'name' : columns[0]
+  const [column, setColumn] = useState(appliedFilter?.search_column || defaultColumn)
   const [value, setValue] = useState(appliedFilter?.search || '')
   const [method, setMethod] = useState(appliedFilter?.search_method || 'include')
 
@@ -38,8 +39,8 @@ export default function SearchBar({ columns, labels, onSearch, appliedFilter }) 
     onSearch({ search: null, search_column: null })
   }
 
-  return (
-    <form role="search" onSubmit={submit} style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 16 }}>
+  const filters = (
+    <>
       <select aria-label="Поле поиска" value={column} onChange={(e) => setColumn(e.target.value)} style={selectStyle}>
         {columns.map((c) => (
           <option key={c} value={c} style={{ background: 'var(--bg)' }}>
@@ -55,21 +56,30 @@ export default function SearchBar({ columns, labels, onSearch, appliedFilter }) 
           равно
         </option>
       </select>
+    </>
+  )
+
+  const query = (
+    <>
       <input
-        aria-label="Текст поиска"
+        aria-label={compact && column === 'name' ? 'Поиск по названию' : 'Текст поиска'}
         value={value}
         onChange={(e) => setValue(e.target.value)}
-        placeholder="Поиск..."
-        style={inputStyle}
+        placeholder={compact && column === 'name' ? 'Поиск по названию' : 'Поиск'}
+        style={compact ? { ...inputStyle, minWidth: 0 } : inputStyle}
       />
-      <Button small type="submit">
-        Найти
-      </Button>
-      {(value || appliedFilter?.search) && (
-        <Button small onClick={clear} type="button">
-          Сбросить
-        </Button>
-      )}
+      <Button small type="submit">Найти</Button>
+      {(value || appliedFilter?.search) && <Button small onClick={clear} type="button">Сбросить</Button>}
+    </>
+  )
+
+  return (
+    <form role="search" onSubmit={submit} style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: compact ? 12 : 16 }}>
+      {compact ? <div className="device-search-query">{query}</div> : <>{filters}{query}</>}
+      {compact && <details className="device-search-options">
+        <summary>{children ? 'Фильтры и порядок' : 'Фильтры'}</summary>
+        <div className="device-search-filters">{filters}{children}</div>
+      </details>}
     </form>
   )
 }

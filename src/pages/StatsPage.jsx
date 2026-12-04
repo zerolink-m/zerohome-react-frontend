@@ -15,6 +15,17 @@ const PERIOD_OPTIONS = [
   { value: '168', label: '7 дней' },
 ]
 
+const ENDPOINT_METRICS = [
+  { key: 'count', label: 'Вызовов' },
+  { key: 'avg_ms', label: 'Среднее' },
+  { key: 'min_ms', label: 'Минимум' },
+  { key: 'max_ms', label: 'Максимум' },
+]
+
+function formatLatency(value) {
+  return Number.isFinite(value) ? `${value.toFixed(1)} мс` : '—'
+}
+
 export default function StatsPage() {
   const [result, setResult] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -83,7 +94,7 @@ export default function StatsPage() {
   }
 
   return (
-    <div style={{ padding: 24 }}>
+    <div className="stats-page">
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 24 }}>
         <h1 style={{ fontSize: 24, margin: 0 }}>Статистика системы</h1>
         <SelectField
@@ -377,54 +388,55 @@ export default function StatsPage() {
         </DashCard>
 
         {/* Производительность */}
-        <DashCard>
+        <DashCard className="stats-performance">
           <h3 style={{ fontSize: 16, marginBottom: 16 }}>Производительность</h3>
-          <div style={{ fontSize: 13, color: colors.white[4] }}>
+          <div style={{ fontSize: 13 }}>
             {stats.performance?.endpoints && Object.keys(stats.performance.endpoints).length > 0 && (
-              <div style={{ marginBottom: 16 }}>
-                <div style={{ marginBottom: 8, color: colors.white[3], fontSize: 11 }}>Топ эндпоинтов (по времени отклика):</div>
-                <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr 1fr 1fr', gap: 8, fontSize: 11, color: colors.white[3], marginBottom: 8 }}>
-                  <div>Эндпоинт</div>
-                  <div style={{ textAlign: 'right' }}>Вызовов</div>
-                  <div style={{ textAlign: 'right' }}>Средн.</div>
-                  <div style={{ textAlign: 'right' }}>Мин.</div>
-                  <div style={{ textAlign: 'right' }}>Макс.</div>
+              <div className="stats-endpoints">
+                <h4 id="stats-endpoints-label">Топ эндпоинтов по времени отклика</h4>
+                <div role="table" aria-labelledby="stats-endpoints-label">
+                  <div className="stats-endpoint-row stats-endpoint-header" role="row">
+                    <div role="columnheader">Эндпоинт</div>
+                    {ENDPOINT_METRICS.map(({ key, label }) => <div key={key} role="columnheader">{label}</div>)}
+                  </div>
+                  {Object.entries(stats.performance.endpoints)
+                    .sort(([, a], [, b]) => (b?.avg_ms ?? -1) - (a?.avg_ms ?? -1))
+                    .slice(0, 10)
+                    .map(([endpoint, perf]) => (
+                      <div key={endpoint} className="stats-endpoint-row" role="row">
+                        <div className="stats-endpoint-name" role="rowheader"><code>{endpoint}</code></div>
+                        {ENDPOINT_METRICS.map(({ key, label }) => (
+                          <div className="stats-endpoint-metric" key={key} role="cell">
+                            <span className="stats-endpoint-metric-label" aria-hidden="true">{label}</span>
+                            <span>{key === 'count' ? (perf?.count ?? '—') : formatLatency(perf?.[key])}</span>
+                          </div>
+                        ))}
+                      </div>
+                    ))}
                 </div>
-                {Object.entries(stats.performance.endpoints)
-                  .sort((a, b) => b[1].avg_ms - a[1].avg_ms)
-                  .slice(0, 10)
-                  .map(([endpoint, perf]) => (
-                    <div key={endpoint} style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr 1fr 1fr', gap: 8, marginBottom: 4, fontSize: 12 }}>
-                      <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{endpoint}</div>
-                      <div style={{ textAlign: 'right', color: colors.white[7] }}>{perf.count}</div>
-                      <div style={{ textAlign: 'right', color: colors.white[7] }}>{perf.avg_ms.toFixed(1)}ms</div>
-                      <div style={{ textAlign: 'right', color: colors.white[4] }}>{perf.min_ms.toFixed(1)}ms</div>
-                      <div style={{ textAlign: 'right', color: colors.statuses.red.text }}>{perf.max_ms.toFixed(1)}ms</div>
-                    </div>
-                  ))}
               </div>
             )}
             {stats.performance?.snapshots && (
               <div>
-                <div style={{ marginBottom: 8, color: colors.white[3], fontSize: 11 }}>Снимки:</div>
+                <div style={{ marginBottom: 8, fontSize: 11 }}>Снимки:</div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 16 }}>
                   {stats.performance.snapshots.onvif && (
                     <div>
-                      <div style={{ fontSize: 12, marginBottom: 4, color: colors.white[4] }}>ONVIF:</div>
+                      <div style={{ fontSize: 12, marginBottom: 4 }}>ONVIF:</div>
                       <div style={{ fontSize: 11 }}>
                         <div>Вызовов: {stats.performance.snapshots.onvif.count}</div>
-                        <div>Среднее: {stats.performance.snapshots.onvif.avg_ms.toFixed(1)}ms</div>
-                        <div>Мин: {stats.performance.snapshots.onvif.min_ms.toFixed(1)}ms / Макс: {stats.performance.snapshots.onvif.max_ms.toFixed(1)}ms</div>
+                        <div>Среднее: {formatLatency(stats.performance.snapshots.onvif.avg_ms)}</div>
+                        <div>Мин: {formatLatency(stats.performance.snapshots.onvif.min_ms)} / Макс: {formatLatency(stats.performance.snapshots.onvif.max_ms)}</div>
                       </div>
                     </div>
                   )}
                   {stats.performance.snapshots.rtsp && (
                     <div>
-                      <div style={{ fontSize: 12, marginBottom: 4, color: colors.white[4] }}>RTSP:</div>
+                      <div style={{ fontSize: 12, marginBottom: 4 }}>RTSP:</div>
                       <div style={{ fontSize: 11 }}>
                         <div>Вызовов: {stats.performance.snapshots.rtsp.count}</div>
-                        <div>Среднее: {stats.performance.snapshots.rtsp.avg_ms.toFixed(1)}ms</div>
-                        <div>Мин: {stats.performance.snapshots.rtsp.min_ms.toFixed(1)}ms / Макс: {stats.performance.snapshots.rtsp.max_ms.toFixed(1)}ms</div>
+                        <div>Среднее: {formatLatency(stats.performance.snapshots.rtsp.avg_ms)}</div>
+                        <div>Мин: {formatLatency(stats.performance.snapshots.rtsp.min_ms)} / Макс: {formatLatency(stats.performance.snapshots.rtsp.max_ms)}</div>
                       </div>
                     </div>
                   )}
