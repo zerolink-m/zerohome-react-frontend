@@ -160,6 +160,26 @@ test('ZeroCams API adapters use documented paths, auth and request envelopes', a
       })
     }
 
+    await t.test('node updates omit read-only capability support flags', async () => {
+      calls = []
+      const settings = { workers: 4 }
+      const capabilities = {
+        hls: { supported: true, enabled: false, capacity: null },
+        webrtc: { supported: false, enabled: true, capacity: 0 },
+      }
+      reply = () => json({ node: { capabilities } }, '002')
+      const result = await (await api('nodes')).patchNode('node-1', { settings, capabilities })
+      assert.deepEqual(calls[0].body.data.node, {
+        settings,
+        capabilities: {
+          hls: { enabled: false, capacity: null },
+          webrtc: { enabled: true, capacity: 0 },
+        },
+      })
+      assert.equal(capabilities.hls.supported, true)
+      assert.equal(result.node.capabilities.webrtc.supported, false)
+    })
+
     await t.test('media URL paths and tokens', async () => {
       for (const [module, fn, args, route, params = {}] of media) {
         const url = new URL((await api(module))[fn](...args))

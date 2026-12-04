@@ -100,10 +100,7 @@ function CapabilityCard({ name, policy, onChange }) {
     <DashCard style={{ padding: 16, minWidth: 0 }}>
       <h3 style={{ fontSize: 14, margin: '0 0 14px', overflowWrap: 'anywhere' }}>{name}</h3>
       <div style={{ display: 'grid', gap: 14 }}>
-        <div>
-          <div style={{ color: colors.white[3], fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 8 }}>Поддерживается</div>
-          <Toggle checked={supported} onChange={(next) => onChange('supported', setFlagValue(item.supported, next))} label={`${name}: поддерживается`} />
-        </div>
+        <ValueDisplay label="Поддерживается" value={supported ? 'Да' : 'Нет'} />
         <div>
           <div style={{ color: colors.white[3], fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 8 }}>Включено</div>
           <Toggle checked={enabled} onChange={(next) => onChange('enabled', setFlagValue(item.enabled, next))} label={`${name}: включено`} />
@@ -344,7 +341,7 @@ export default function AdminNodesPage() {
                 <section aria-labelledby="node-capabilities-title">
                   <div style={{ margin: '0 0 12px' }}>
                     <h2 id="node-capabilities-title" style={{ fontSize: 16, margin: 0 }}>Политики возможностей</h2>
-                    <p style={{ fontSize: 12, color: colors.white[4], lineHeight: 1.5, margin: '5px 0 0' }}>Для каждой возможности можно изменить поддержку, активность и лимит ёмкости.</p>
+                    <p style={{ fontSize: 12, color: colors.white[4], lineHeight: 1.5, margin: '5px 0 0' }}>Для каждой возможности можно изменить активность и лимит ёмкости.</p>
                   </div>
                   {Object.keys(capabilitiesDraft).length === 0 ? (
                     <DashCard><div style={{ color: colors.white[4], fontSize: 13 }}>Политики возможностей не заданы.</div></DashCard>

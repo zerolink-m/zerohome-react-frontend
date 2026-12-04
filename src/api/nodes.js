@@ -13,6 +13,17 @@ export async function getNode(nodeId) {
 }
 
 export async function patchNode(nodeId, patch, options) {
+  const capabilities = patch?.capabilities
+  if (capabilities && typeof capabilities === 'object' && !Array.isArray(capabilities)) {
+    patch = {
+      ...patch,
+      capabilities: Object.fromEntries(Object.entries(capabilities).map(([name, policy]) => {
+        if (!policy || typeof policy !== 'object' || Array.isArray(policy)) return [name, policy]
+        const { supported, ...editablePolicy } = policy
+        return [name, editablePolicy]
+      })),
+    }
+  }
   const response = await request(`/nodes/${encodeURIComponent(nodeId)}`, {
     method: 'PATCH',
     body: wrapBody('node', patch, options),
