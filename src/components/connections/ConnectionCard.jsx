@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { Link } from 'react-router'
 import DashCard from '../DashCard'
 import Pill from '../Pill'
+import { useAuth } from '../../context/AuthContext'
+import { canManageConnection } from '../../api/connections'
 import { colors } from '../../styles/tokens'
 import { formatUnixTs } from '../../utils/format'
 
@@ -11,11 +13,14 @@ const PROVIDER_LABELS = Object.fromEntries(CONNECTION_PROVIDERS.map(({ value, la
 
 export default function ConnectionCard({ connection }) {
   const [hover, setHover] = useState(false)
+  const canManage = canManageConnection(connection, useAuth())
 
   const providerLabel = PROVIDER_LABELS[connection.provider] || connection.provider
 
   let syncLine
-  if (connection.last_sync_error) {
+  if (!canManage) {
+    syncLine = 'Доступ по приглашению'
+  } else if (connection.last_sync_error) {
     syncLine = (
       <span style={{ color: colors.statuses.red.text }}>
         Ошибка синка: {connection.last_sync_error}

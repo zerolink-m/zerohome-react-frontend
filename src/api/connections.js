@@ -4,6 +4,10 @@ import { bulkResource } from './bulk'
 
 export const { get: getConnectionsBulk, create: createConnectionsBulk, patch: patchConnectionsBulk, delete: deleteConnectionsBulk } = bulkResource('/connections', 'connections')
 
+export function canManageConnection(connection, { uid, role }) {
+  return Boolean(connection && (role === 'admin' || (uid != null && String(connection.uid) === String(uid))))
+}
+
 // Список допустимых Tuya-эндпоинтов (см. API.md): код региона или полный hostname.
 export const TUYA_ENDPOINTS = [
   { value: 'eu', label: 'EU (eu)' },

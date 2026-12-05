@@ -12,7 +12,6 @@ import InputField from '../components/InputField'
 import Toggle from '../components/Toggle'
 import Divider from '../components/Divider'
 import ConfirmDialog from '../components/ConfirmDialog'
-import CollapsibleSection from '../components/CollapsibleSection'
 import AllowedUsersManager from '../components/cams/AllowedUsersManager'
 import RecordingSettings from '../components/cams/RecordingSettings'
 import SharesManager from '../components/SharesManager'
@@ -22,6 +21,7 @@ import PushSettings from '../components/cams/PushSettings'
 import OnvifSettings from '../components/cams/OnvifSettings'
 import MotionEventsCard from '../components/cams/MotionEventsCard'
 import { colors } from '../styles/tokens'
+import { canManageDevice, describeDeviceError } from '../utils/deviceAccess'
 import { formatUnixTs } from '../utils/format'
 import { useLoadGate } from '../hooks/useLoadGate'
 import PageLoader from '../components/PageLoader'
@@ -78,7 +78,7 @@ function CamDetails({ id, auth: { uid, role, profile } }) {
   const [showSecrets, setShowSecrets] = useState(false)
 
   const isUfanet = isUfanetCamera(displayCam)
-  const canShare = current && (role === 'admin' || (uid != null && String(cam.owner) === String(uid)))
+  const canShare = canManageDevice(cam, uid, role)
   const canManage = canShare && !isUfanet
   const hasFullData = current && !!cam && 'username' in cam
 
@@ -107,8 +107,8 @@ function CamDetails({ id, auth: { uid, role, profile } }) {
         }
       } catch (e) {
         if (!active) return
-        toast.error(e.message)
-        navigate('/')
+        toast.error(describeDeviceError(e, 'Камера не найдена или доступ к ней закрыт.'))
+        navigate('/#cams')
       } finally {
         if (active) setLoading(false)
       }
@@ -211,7 +211,7 @@ function CamDetails({ id, auth: { uid, role, profile } }) {
                 setActiveTab('main')
               }}
             >
-              {editing ? 'Отменить' : 'Редактировать'}
+              {editing ? 'Отменить' : isUfanet ? 'Поделиться' : 'Редактировать'}
             </Button>
           )}
           {canManage && <Button onClick={() => setConfirmDelete(true)}>Удалить</Button>}
@@ -243,7 +243,7 @@ function CamDetails({ id, auth: { uid, role, profile } }) {
               />
             </Button>
             <Button
-              to={`/cams/${displayCam.id}/recordings${isUfanet || cam?.record !== 1 ? '?archive=cloud' : ''}`}
+              to={`/cams/${displayCam.id}/recordings`}
               disabled={!current}
               title={!current ? 'Архив станет доступен после обновления данных' : undefined}
               style={{ color: colors.statuses.blue.text }}
@@ -253,16 +253,7 @@ function CamDetails({ id, auth: { uid, role, profile } }) {
           </div>
         </DashCard>
 
-        {current && !isUfanet && !editing && <MotionEventsCard camId={cam.id} canDelete={canManage} />}
-
-        {current && !isUfanet && !canManage && (
-          <DashCard>
-            <CollapsibleSection key={cam.id} title="Настройки уведомлений">
-              <PushSettings camId={cam.id} />
-              <PushSettings camId={cam.id} section="motion" />
-            </CollapsibleSection>
-          </DashCard>
-        )}
+        {current && !editing && <MotionEventsCard camId={cam.id} canDelete={canManage} />}
 
         {isUfanet && canShare && editing && <UfanetCameraShares camId={cam.id} />}
 

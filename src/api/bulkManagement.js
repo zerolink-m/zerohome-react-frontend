@@ -25,13 +25,14 @@ export const bulkResources = {
   },
   connections: {
     label: 'Соединения', limit: 50, list: connections.listConnections, get: connections.getConnectionsBulk, create: connections.createConnectionsBulk,
-    patch: connections.patchConnectionsBulk, remove: connections.deleteConnectionsBulk, canWrite: (row, auth) => own(row.uid, auth),
+    patch: connections.patchConnectionsBulk, remove: connections.deleteConnectionsBulk, canWrite: connections.canManageConnection,
     deleteWarning: 'Вместе с соединениями могут быть удалены импортированные устройства.',
     example: { name: 'Ufanet', provider: 'ufanet-smart-home', meta: { contract: 'CONTRACT', password: 'PASSWORD' }, enabled: 1 },
   },
   invitations: {
     label: 'Приглашения', list: invitations.listInvitations, get: invitations.getInvitationsBulk, create: invitations.createInvitationsBulk,
     getOne: invitations.getInvitation, remove: invitations.deleteInvitationsBulk, canWrite: (row, auth) => own(row.invited_by, auth),
+    deleteWarning: 'При отзыве доступа к соединению прежние приглашения на его отдельные устройства не восстановятся.',
     example: { device_type: 'cams', device_id: 1, email: 'guest@example.test' },
   },
   shares: {

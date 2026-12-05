@@ -305,6 +305,8 @@ OPTIONS учитывает глобальный rate limit.
 
 Ноды регистрируются приложением при запуске. API позволяет читать и менять локальную конфигурацию ноды, но не создавать или удалять ноды. Неизвестная нода — `215`.
 
+С v5.5.0 `data.node.capabilities.{ingest,motion}.capacity` задаёт лимит камер отдельно для каждой функции: `null` — без лимита, `0` — не назначать задачи этой функции, положительное целое — верхний предел. `supported` доступно только для чтения.
+
 ### Назначения
 
 Назначения доступны только для чтения: API не предоставляет POST/PATCH/DELETE для lease-таблицы, чтобы изменение прав оставалось за кластерным координатором и не обходило fencing.
@@ -573,13 +575,19 @@ HLS-сессия запускается первым запросом плейл
 | DELETE | `/v1/connections/{connection_id}` | access (владелец/admin) | — | `009`, `data.connection = {"id": n}` | `189`, `215` |
 | POST | `/v1/connections/{connection_id}/sync` | access (владелец/admin) | — | `000`, `data.connection` | `215`, `189`, `393` (соединение выключено) |
 
+С v5.5.0 список включает включённые чужие соединения, доступные по принятым приглашениям. Для гостя `meta = {}` и `last_sync_error = null` — штатные значения, а не ошибка синхронизации. Редактирование, удаление, синхронизация и выдача доступа остаются у владельца (`connection.uid`) и admin.
+
 Удаление соединения удаляет его авто-выключатели (вместе с их приглашениями и share-ссылками). Сортировка/поиск по: `id, provider, name, enabled, added_at, updated_at`. Rate limit: чтение 60 / 60 (`connections_read`), запись и sync 10 / 10 (`connections_write`).
 
 ---
 
 ## 9. Invitations
 
-Префикс `/v1/invitations`. Ключи: `invitation`, `invitations`. Приглашает пользователя по email к использованию камеры или выключателя; приглашённый получает доступ после `accept`.
+Префикс `/v1/invitations`. Ключи: `invitation`, `invitations`. Приглашает пользователя по email к камере, выключателю или (с v5.5.0) соединению; приглашённый получает доступ после `accept`.
+
+Принятие приглашения на соединение заменяет ожидающие и принятые приглашения адресата на отдельные устройства этого соединения. После отзыва они не восстанавливаются. Смена аккаунта провайдера отзывает приглашения на соединение; выключение и повторное включение сохраняет их.
+
+Создание приглашений на соединения (в том числе в bulk) включено по умолчанию. Если часть экземпляров API ещё не обновлена до v5.5.0, форму можно временно отключить через `VITE_CONNECTION_INVITATIONS=false` на этапе сборки. Опубликованный v5.5.0 ограничивает использование устройств по унаследованному приглашению: архив, просмотр событий движения, PTZ и управление выключателями по такому приглашению требуют обновлённого бэкенда. До обновления API может вернуть `189` или `215`; право на редактирование и управление доступом не наследуется.
 
 Объект `invitation`: `{"id": 4, "device_type": "cams", "device_id": 1, "email": "friend@example.com", "invited_by": 1, "status": "pending", "added_at": 1760000000, "updated_at": null}` (`status`: `pending|accepted`; `updated_at` может быть `null`).
 
@@ -591,13 +599,13 @@ HLS-сессия запускается первым запросом плейл
 | GET | `/v1/invitations/{id}` | access (видимое) | — | `data.invitation` | `215` |
 | POST | `/v1/invitations/bulk` | access (владелец устройств/admin) | `data.invitations[]` (≤ 100) | Bulk: создание приглашений | `215`, `189`, `390`, `269`, `132` |
 | GET | `/v1/invitations/bulk/{ids}` | access | — | `data.invitations[]` без `settings` (до 100 ids) | `215`, `269`, `132` |
-| POST | `/v1/invitations` | access (владелец устройства/admin) | `data.invitation = {device_type: "cams"\|"switches", device_id, email}` | `039`, `data.invitation` (`status = pending`) | `215`, `189`, `390`, `269` |
-| POST | `/v1/invitations/{id}/accept` | access (адресат или admin) | — | `002`/`007`, `data.invitation` | `215`, `189` |
+| POST | `/v1/invitations` | access (владелец ресурса/admin) | `data.invitation = {device_type: "cams"\|"switches"\|"connections", device_id, email}` | `039`, `data.invitation` (`status = pending`) | `215`, `189`, `396`, `397`, `269` |
+| POST | `/v1/invitations/{id}/accept` | access (адресат или admin) | — | `002`/`007`, `data.invitation` | `215`, `189`, `396`, `397` |
 | POST | `/v1/invitations/{id}/decline` | access (адресат или admin) | — | `009`, `data.invitation = {"id": n}` (приглашение удаляется) | `215`, `189` |
 | DELETE | `/v1/invitations/bulk/{ids}` | access (отправитель/admin) | необязательный Request body с `options.partial_allowed` или `?partial_allowed` (до 100 ids) | Bulk `009`/`012` | `215`, `189`, `269`, `132` |
 | DELETE | `/v1/invitations/{id}` | access (отправитель, адресат или admin) | — | `009`, `data.invitation = {"id": n}` | `215`, `189` |
 
-`390` — приглашение владельца устройства или повторное приглашение того же email на то же устройство. `accept` отправителем (не адресатом и не admin) → `189`; повторный `accept` → `007`. Сортировка/поиск по: `id, device_type, device_id, email, status, invited_by, added_at, updated_at`. Rate limit: чтение 60 / 60, запись (включая accept/decline) 20 / 20.
+`396` — приглашение уже есть или адресат уже получил доступ через соединение; `397` — нельзя пригласить владельца. `390` встречается, например, при повторе адреса в атомарном bulk-запросе. `accept` отправителем (не адресатом и не admin) → `189`; повторный `accept` → `007`. Сортировка/поиск по: `id, device_type, device_id, email, status, invited_by, added_at, updated_at`. Rate limit: чтение 60 / 60, запись (включая accept/decline) 20 / 20.
 
 ---
 
@@ -714,7 +722,7 @@ HLS-сессия запускается первым запросом плейл
 
 - `nodes[]`: `{node_id, address, heartbeat_age_seconds, alive, capabilities, version}`; `alive` вычисляется по возрасту heartbeat.
 - `assignments[]`: `{function, resource_id, owner_node_id, generation, expires_in_seconds, expired}`. Для `ingest` и `motion` `resource_id` — id камеры; для глобальных задач — `0`.
-- `unassigned[]`: `{function, resource_id, reason}`; `reason` — `unowned` или `no_capable_node`.
+- `unassigned[]`: `{function, resource_id, reason}`; `reason` — `unowned`, `no_capable_node` (нет подходящей ноды) или `capacity_exhausted` (лимит всех подходящих нод исчерпан для `ingest` или `motion`).
 
 `/v1/assignments` предоставляет read-only представление с `expires_at` и `updated_at`; менять lease через API нельзя. Секреты и данные доступа к камерам не раскрываются.
 

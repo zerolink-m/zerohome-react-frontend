@@ -1,5 +1,7 @@
-import { useEffect, useState, useRef, useCallback } from 'react'
+import { useEffect, useLayoutEffect, useState, useRef, useCallback, useSyncExternalStore } from 'react'
 import { getSupportedStreams, getSupportedStreamsRetryDelay } from '../../api/streaming'
+import { getCam } from '../../api/cams'
+import { getAccessToken, subscribe as subscribeToAuth } from '../../api/authStore'
 import { CODES } from '../../api/codes'
 import { WEBRTC_CLOSE } from '../../api/webrtcSignaling'
 import { checkWebRTCAvailability, subscribeToWebRTCChanges } from '../../api/webrtcCheck'
@@ -36,6 +38,8 @@ const overlayCardStyle = {
 }
 
 const FORMAT_NAMES = { webrtc: 'WebRTC', hls: 'HLS', fmp4: 'fMP4' }
+// GET /cams/{id} returns NOT_FOUND for cameras that are missing or no longer visible.
+const CAMERA_ACCESS_DENIED = new Set([CODES.NOT_FOUND, CODES.FORBIDDEN, CODES.FORBIDDEN_ROLE, CODES.FORBIDDEN_RESOURCE])
 const makeFormat = (list, key) =>
   list.find(f => f.format === key) || { format: key, name: FORMAT_NAMES[key] || key, enabled: true, latency: '' }
 
@@ -48,6 +52,12 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
   const latencySetterRef = useRef(null)
   const handleLatency = useCallback((v) => latencySetterRef.current?.(v), [])
   const { preferredStreamFormat } = useTheme()
+  const sessionToken = useSyncExternalStore(subscribeToAuth, getAccessToken, getAccessToken)
+  // The multiview passes the session token explicitly; a public share passes its own token.
+  const accountToken = !authToken || authToken === sessionToken ? sessionToken : null
+  const accessCheckRef = useRef(null)
+  const [accessStatus, setAccessStatus] = useState(null)
+  const accessDenied = accessStatus === 'denied'
   const [status, setStatus] = useState('loading')
   const [errorMessage, setErrorMessage] = useState('')
   const [selectedFormat, setSelectedFormat] = useState(null)
@@ -72,10 +82,14 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
   currentFormatRef.current = selectedFormat?.format
   formatsRef.current = supportedFormats
 
-  useEffect(() => () => {
-    clearTimeout(retryTimerRef.current)
-    retryTimerRef.current = null
-  }, [camId, authToken])
+  useLayoutEffect(() => {
+    setAccessStatus(null)
+    return () => {
+      accessCheckRef.current = null
+      clearTimeout(retryTimerRef.current)
+      retryTimerRef.current = null
+    }
+  }, [camId, authToken, accountToken])
   const [isFullscreen, setIsFullscreen] = useState(false)
 
   useEffect(() => {
@@ -111,6 +125,7 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
 
   // Загрузка поддерживаемых форматов
   useEffect(() => {
+    if (accessDenied) return
     let cancelled = false
     let timer = null
 
@@ -169,14 +184,15 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
       cancelled = true
       clearTimeout(timer)
     }
-  }, [preferredStreamFormat, formatRequest])
+  }, [preferredStreamFormat, formatRequest, accessDenied])
 
   // Подписка на изменения доступности WebRTC
   useEffect(() => {
+    if (accessDenied) return
     const unsubscribe = subscribeToWebRTCChanges((available) => {
       debugLog('stream', 'webrtc availability changed', { available })
       webrtcOkRef.current = available
-      if (forcedRef.current) return
+      if (forcedRef.current || accessCheckRef.current) return
 
       // Если изменилась доступность WebRTC, пересматриваем выбор формата
       const browserSupport = checkBrowserSupport()
@@ -213,7 +229,7 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
     })
 
     return unsubscribe
-  }, [selectedFormat, supportedFormats, preferredStreamFormat])
+  }, [selectedFormat, supportedFormats, preferredStreamFormat, accessDenied])
 
   // Порядок попыток: выбранное вручную / предпочитаемое → WebRTC (если доступен) → HLS → fMP4.
   // Попытки циклические: после последнего формата снова идём с начала, не останавливаясь.
@@ -225,7 +241,7 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
     return priority.filter(f => support[f] && formatsRef.current.some(s => s.enabled && s.format === f))
   }, [])
 
-  const handleError = useCallback((message, { code, wsCloseCode } = {}) => {
+  const retryAfterFailure = useCallback((message, { code, wsCloseCode } = {}) => {
     if (retryTimerRef.current) return // повторная попытка уже запланирована
     const current = currentFormatRef.current
     debugLog('stream', 'format failed', { format: current, message })
@@ -289,13 +305,48 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
     }, delay)
   }, [buildOrder])
 
+  const handleError = useCallback(async (message, details) => {
+    if (retryTimerRef.current || accessCheckRef.current) return
+    if (!accountToken || getAccessToken() !== accountToken) {
+      retryAfterFailure(message, details)
+      return
+    }
+
+    const check = {}
+    accessCheckRef.current = check
+    setAccessStatus('checking')
+    setIsPlaying(false)
+    let denied = false
+    try {
+      await getCam(camId)
+    } catch (error) {
+      // A stream error (including WS 1008) is only a trigger. Trust the camera API's codes.
+      denied = CAMERA_ACCESS_DENIED.has(String(error?.code))
+    }
+    if (accessCheckRef.current !== check || getAccessToken() !== accountToken) return
+    if (denied) {
+      // Keep blocking failure callbacks and format switches until the stream identity changes.
+      clearTimeout(retryTimerRef.current)
+      retryTimerRef.current = null
+      setAccessStatus('denied')
+      setReconnectMsg('')
+      setShowFormatSelector(false)
+      return
+    }
+    accessCheckRef.current = null
+    setAccessStatus(null)
+    retryAfterFailure(message, details)
+  }, [camId, accountToken, retryAfterFailure])
+
   const handlePlaying = useCallback(() => {
+    if (accessCheckRef.current) return
     cycleRef.current = 0
     setReconnectMsg('')
     setIsPlaying(true)
   }, [])
 
   const changeFormat = (format) => {
+    if (accessCheckRef.current) return
     const nextForced = forceChoice ? format.format : null
     setForcedFormat(nextForced)
     forcedRef.current = nextForced
@@ -312,6 +363,7 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
   }
 
   function refreshFormats(autoSelect = false) {
+    if (accessCheckRef.current) return
     if (autoSelect) {
       manualFormatRef.current = null
       forcedRef.current = null
@@ -329,10 +381,12 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
   }
 
   const enabledFormats = supportedFormats.filter(f => f.enabled)
+  const activeFormat = accessDenied ? null : selectedFormat
+  const checkingAccess = accessStatus === 'checking'
 
   return (
     <div>
-    {!latencyOverlay && !isFullscreen && <LatencyIndicator setterRef={latencySetterRef} />}
+    {!accessDenied && !latencyOverlay && !isFullscreen && <LatencyIndicator setterRef={latencySetterRef} />}
     <div
       ref={containerRef}
       style={{
@@ -345,18 +399,20 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
         overflow: 'hidden',
       }}
     >
-      {!selectedFormat && (
+      {!activeFormat && (
         <div style={{ position: 'absolute', inset: 0, display: 'grid', placeContent: 'center', justifyItems: 'center', gap: 8, padding: '8px 8px 36px', color: '#eee', textAlign: 'center', fontSize: 12 }}>
-          {status === 'loading' ? <Spinner /> : (
+          {accessDenied ? (
+            <div role="alert">Камера недоступна. Проверьте права доступа или выберите другую камеру.</div>
+          ) : status === 'loading' ? <Spinner /> : (
             <>
               <div role={status === 'error' ? 'alert' : 'status'}>{status === 'error' ? errorMessage : 'Нет доступных форматов'}</div>
-              <button type="button" style={overlayBtnStyle} onClick={() => refreshFormats()}>Повторить</button>
+              <button type="button" style={overlayBtnStyle} disabled={checkingAccess} onClick={() => refreshFormats()}>Повторить</button>
             </>
           )}
         </div>
       )}
-      {(latencyOverlay || isFullscreen) && <LatencyIndicator setterRef={latencySetterRef} overlay />}
-      {selectedFormat?.format === 'webrtc' && (
+      {!accessDenied && (latencyOverlay || isFullscreen) && <LatencyIndicator setterRef={latencySetterRef} overlay />}
+      {activeFormat?.format === 'webrtc' && (
         <>
           {debugLog('stream', 'rendering WebRTCPlayer component')}
           <WebRTCPlayer
@@ -369,7 +425,7 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
         </>
       )}
 
-      {selectedFormat?.format === 'hls' && (
+      {activeFormat?.format === 'hls' && (
         <>
           {debugLog('stream', 'rendering HLSPlayer component')}
           <HLSPlayer
@@ -383,7 +439,7 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
         </>
       )}
 
-      {selectedFormat?.format === 'fmp4' && (
+      {activeFormat?.format === 'fmp4' && (
         <>
           {debugLog('stream', 'rendering FMP4Player component')}
           <FMP4Player
@@ -396,19 +452,20 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
         </>
       )}
 
-      {!isPlaying && reconnectMsg && (
-        <div style={{ position: 'absolute', top: 10, left: '50%', transform: 'translateX(-50%)', zIndex: 2, ...overlayBtnStyle, cursor: 'default', textAlign: 'center' }}>
-          {reconnectMsg} — переподключение…
+      {!accessDenied && !isPlaying && (checkingAccess || reconnectMsg) && (
+        <div role={checkingAccess ? 'status' : undefined} style={{ position: 'absolute', top: 10, left: '50%', transform: 'translateX(-50%)', zIndex: 2, ...overlayBtnStyle, cursor: 'default', textAlign: 'center' }}>
+          {checkingAccess ? 'Проверяем доступ к камере…' : `${reconnectMsg} — переподключение…`}
         </div>
       )}
 
-      {isPlaying && children && <div style={overlayCardStyle}>{children}</div>}
+      {!accessDenied && isPlaying && children && <div style={overlayCardStyle}>{children}</div>}
 
-      {(selectedFormat || enabledFormats.length > 0) && (
+      {!accessDenied && (selectedFormat || enabledFormats.length > 0) && (
         <div style={{ position: 'absolute', bottom: 10, right: 10, display: 'flex', gap: 8, zIndex: 51 }}>
           <button
             type="button"
             ref={formatButtonRef}
+            disabled={checkingAccess}
             onClick={() => {
               if (!showFormatSelector) setForceChoice(Boolean(forcedFormat))
               setShowFormatSelector(value => !value)
@@ -431,7 +488,7 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
         </div>
       )}
 
-      {showFormatSelector && (
+      {!accessDenied && !checkingAccess && showFormatSelector && (
         <div
           onKeyDown={(event) => {
             if (event.key !== 'Escape') return

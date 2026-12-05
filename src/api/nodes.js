@@ -12,6 +12,10 @@ export async function getNode(nodeId) {
   return { node: response.data?.node, revision: response.metadata?.revision ?? null }
 }
 
+export function isNodeCapacity(value) {
+  return value === null || (Number.isSafeInteger(value) && value >= 0)
+}
+
 export async function patchNode(nodeId, patch, options) {
   const capabilities = patch?.capabilities
   if (capabilities && typeof capabilities === 'object' && !Array.isArray(capabilities)) {
@@ -20,6 +24,9 @@ export async function patchNode(nodeId, patch, options) {
       capabilities: Object.fromEntries(Object.entries(capabilities).map(([name, policy]) => {
         if (!policy || typeof policy !== 'object' || Array.isArray(policy)) return [name, policy]
         const { supported, ...editablePolicy } = policy
+        if (Object.hasOwn(editablePolicy, 'capacity') && !isNodeCapacity(editablePolicy.capacity)) {
+          throw new TypeError(`Invalid node capability capacity: ${name}`)
+        }
         return [name, editablePolicy]
       })),
     }

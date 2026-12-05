@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
 import { useParams, useSearchParams } from 'react-router'
-import { getCam, listRecordings, recordingSnapshotUrl } from '../api/cams'
+import { getCam, isUfanetCamera, listRecordings, recordingSnapshotUrl } from '../api/cams'
 import { ApiError } from '../api/client'
 import { CODES } from '../api/codes'
-import { useToast } from '../context/ToastContext'
+import { canManageDevice, describeDeviceError } from '../utils/deviceAccess'
 import { useAuth } from '../context/AuthContext'
 import { DEFAULT_LIMIT, LIMIT_MAX } from '../api/pagination'
 import Button from '../components/Button'
@@ -20,10 +20,12 @@ import PageLoader from '../components/PageLoader'
 
 export default function CamRecordingsPage() {
   const { id } = useParams()
-  const toast = useToast()
   const { role, uid } = useAuth()
+  return <CamRecordings key={JSON.stringify([uid, id])} id={id} role={role} uid={uid} />
+}
+
+function CamRecordings({ id, role, uid }) {
   const [searchParams, setSearchParams] = useSearchParams()
-  const cloudArchive = searchParams.get('archive') === 'cloud'
 
   const rawOffset = Number(searchParams.get('offset'))
   const rawLimit = Number(searchParams.get('limit'))
@@ -46,26 +48,31 @@ export default function CamRecordingsPage() {
   }
 
   const [cam, setCam] = useState(null)
+  const [camError, setCamError] = useState(null)
+  const [camAttempt, setCamAttempt] = useState(0)
+  const camGate = useLoadGate(!cam, camError)
+  const cloudArchive = isUfanetCamera(cam)
   const [result, setResult] = useState(null)
   const [loading, setLoading] = useState(true)
   const [retry, setRetry] = useState(0)
   const current = result?.key === requestKey ? result : null
   const data = current?.data
   const gate = useLoadGate(loading || !current, current?.error)
-  const currentCam = String(cam?.id) === String(id) ? cam : null
-  const canShare = role === 'admin' || (uid != null && currentCam && String(currentCam.owner) === String(uid))
+  const canShare = canManageDevice(cam, uid, role)
 
   useEffect(() => {
     let cancelled = false
+    setCamError(null)
     getCam(id)
       .then(value => { if (!cancelled) setCam(value) })
-      .catch((e) => { if (!cancelled) toast.error(e.message) })
+      .catch((e) => {
+        if (!cancelled) setCamError(describeDeviceError(e, 'Камера не найдена или доступ к ней закрыт.'))
+      })
     return () => { cancelled = true }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id])
+  }, [id, camAttempt])
 
   useEffect(() => {
-    if (cloudArchive) return
+    if (!cam || cloudArchive) return
     let cancelled = false
     async function load() {
       setLoading(true)
@@ -80,7 +87,7 @@ export default function CamRecordingsPage() {
         ) {
           setResult({ key: requestKey, unavailable: e.message })
         } else {
-          setResult({ key: requestKey, error: e.message || 'Не удалось загрузить записи' })
+          setResult({ key: requestKey, error: describeDeviceError(e, 'Локальный архив не найден или доступ к нему закрыт.') })
         }
       } finally {
         if (!cancelled) setLoading(false)
@@ -91,7 +98,7 @@ export default function CamRecordingsPage() {
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cloudArchive, id, offset, limit, from, to, requestKey, retry])
+  }, [cam, cloudArchive, id, offset, limit, from, to, requestKey, retry])
 
   return (
     <div>
@@ -106,25 +113,12 @@ export default function CamRecordingsPage() {
         }}
       >
         <h1 style={{ fontSize: 20, wordBreak: 'break-all' }}>
-          Архив записей{currentCam ? ` — ${currentCam.name || (currentCam.address ? `${currentCam.address}:${currentCam.port}` : `Камера #${id}`)}` : ''}
+          {cloudArchive ? 'Облачный архив Уфанет' : 'Архив записей'}{cam ? ` — ${cam.name || `Камера #${id}`}` : ''}
         </h1>
         <Button to={`/cams/${id}`}>← к камере</Button>
       </div>
 
-      <div role="group" aria-label="Источник записей" style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 16 }}>
-        <Button
-          variant={cloudArchive ? 'default' : 'accent'}
-          aria-pressed={!cloudArchive}
-          onClick={() => { if (cloudArchive) patchParams({ archive: null }) }}
-        >Локальные записи</Button>
-        <Button
-          variant={cloudArchive ? 'accent' : 'default'}
-          aria-pressed={cloudArchive}
-          onClick={() => { if (!cloudArchive) patchParams({ archive: 'cloud', recording: null }) }}
-        >Облачный архив</Button>
-      </div>
-
-      {cloudArchive ? <CloudArchive key={id} camId={id} /> : (
+      {camGate.busy ? <PageLoader gate={camGate} onRetry={() => setCamAttempt(value => value + 1)} /> : cloudArchive ? <CloudArchive camId={id} /> : (
         <>
           <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: 12 }}>
             <div style={{ minWidth: 200 }}>

@@ -1,7 +1,8 @@
 import { useRef, useState } from 'react'
 import { openSwitch } from '../../api/switches'
-import { ApiError, describeApiError } from '../../api/client'
+import { ApiError } from '../../api/client'
 import { CODES } from '../../api/codes'
+import { describeDeviceError } from '../../utils/deviceAccess'
 import { useToast } from '../../context/ToastContext'
 import Button from '../Button'
 import ConfirmDialog from '../ConfirmDialog'
@@ -40,7 +41,7 @@ export default function OpenSwitchButton({ switchItem, fullWidth = false, shareT
       if (!(error instanceof ApiError) || error.code === CODES.SERVER_ERROR || error.code === CODES.INTERNAL_SERVER_ERROR) {
         toast.error(UNKNOWN_RESULT)
       } else {
-        toast.error(describeApiError(error))
+        toast.error(describeDeviceError(error, 'Открытие недоступно: устройство не найдено или доступ закрыт.'))
       }
     } finally {
       inFlight.current = false

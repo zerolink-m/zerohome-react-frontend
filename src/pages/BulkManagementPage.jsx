@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { ApiError, describeApiError } from '../api/client'
+import { CODES } from '../api/codes'
 import { BULK_LIMIT, bulkResources, parseBulkRows, splitBulkResult } from '../api/bulkManagement'
 import { flattenSwitches, getSwitchesBulk } from '../api/switches'
 import { listRecordings } from '../api/cams'
@@ -14,7 +15,7 @@ import Pagination from '../components/Pagination'
 import SelectField from '../components/SelectField'
 import T from '../styles/tokens'
 import { formatUnixTs } from '../utils/format'
-import { refreshDashboard } from '../utils/dashboardRefresh'
+import { refreshDeviceAccess } from '../utils/dashboardRefresh'
 
 const wrap = { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12 }
 const compact = { ...wrap, justifyContent: 'space-between' }
@@ -233,14 +234,16 @@ function BatchWorkspace({ type, resource, auth, userId }) {
         } else {
           setSelected(outcome.failed.filter(row => row.id != null).map(byId))
         }
-        refreshDashboard()
+        if (outcome.succeeded.length) refreshDeviceAccess(auth.uid)
         setRevision(value => value + 1)
       }
     } catch (error) {
       const outcome = splitBulkResult(error instanceof ApiError ? error.data?.[type] : null)
       if (outcome.failed.length) setResult({ ...outcome, action: kind })
-      if (kind === 'create' && error instanceof ApiError) setProblem(`Не удалось создать объекты (код ${error.code}). Проверьте формат и обязательные поля.`)
-      else setProblem(describeApiError(error))
+      const invitationConflict = type === 'invitations' && [CODES.INVITATION_ALREADY_EXISTS, CODES.INVITATION_OWNER_FORBIDDEN].includes(error?.code)
+      if (kind === 'create' && error instanceof ApiError && !invitationConflict) {
+        setProblem(`Не удалось создать объекты (код ${error.code}). Проверьте формат и обязательные поля.`)
+      } else setProblem(describeApiError(error))
     } finally {
       busyRef.current = false
       setBusy(false)

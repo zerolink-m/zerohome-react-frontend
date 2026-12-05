@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import {
+  canManageConnection,
   getConnection,
   patchConnection,
   deleteConnection,
@@ -8,6 +9,9 @@ import {
 } from '../api/connections'
 import { describeApiError } from '../api/client'
 import { useToast } from '../context/ToastContext'
+import { useAuth } from '../context/AuthContext'
+import { refreshDeviceAccess } from '../utils/dashboardRefresh'
+import AllowedUsersManager from '../components/cams/AllowedUsersManager'
 import DashCard from '../components/DashCard'
 import Button from '../components/Button'
 import InputField from '../components/InputField'
@@ -27,8 +31,11 @@ export default function ConnectionDetailPage() {
   const { id } = useParams()
   const toast = useToast()
   const navigate = useNavigate()
+  const auth = useAuth()
 
   const [connection, setConnection] = useState(null)
+  const current = connection != null && String(connection.id) === id
+  const canManage = current && canManageConnection(connection, auth)
   const [loading, setLoading] = useState(true)
   const gate = useLoadGate(loading)
 
@@ -38,23 +45,11 @@ export default function ConnectionDetailPage() {
 
   const [credentials, setCredentials] = useState({})
   const [savingMeta, setSavingMeta] = useState(false)
+  const [confirmMeta, setConfirmMeta] = useState(false)
 
   const [syncing, setSyncing] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
-
-  async function load() {
-    setLoading(true)
-    try {
-      const data = await getConnection(id)
-      applyConnection(data)
-    } catch (e) {
-      toast.error(describeApiError(e))
-      navigate('/')
-    } finally {
-      setLoading(false)
-    }
-  }
 
   function applyConnection(data) {
     setConnection(data)
@@ -64,12 +59,24 @@ export default function ConnectionDetailPage() {
   }
 
   useEffect(() => {
-    load()
+    let cancelled = false
+    setLoading(true)
+    getConnection(id).then((data) => {
+      if (!cancelled) applyConnection(data)
+    }).catch((error) => {
+      if (cancelled) return
+      toast.error(describeApiError(error))
+      navigate('/#connections', { replace: true })
+    }).finally(() => {
+      if (!cancelled) setLoading(false)
+    })
+    return () => { cancelled = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id])
 
   async function handleSaveMain(e) {
     e.preventDefault()
+    if (!canManage || savingMain) return
     setSavingMain(true)
     try {
       const updated = await patchConnection(id, {
@@ -77,6 +84,7 @@ export default function ConnectionDetailPage() {
         enabled: Number(enabled),
       })
       applyConnection(updated)
+      refreshDeviceAccess(auth.uid)
       toast.success('Соединение обновлено')
     } catch (err) {
       toast.error(describeApiError(err))
@@ -85,14 +93,15 @@ export default function ConnectionDetailPage() {
     }
   }
 
-  async function handleSaveMeta(e) {
-    e.preventDefault()
-    if (savingMeta) return
+  async function handleSaveMeta() {
+    if (!canManage || savingMeta) return
     const meta = connectionCredentialsToMeta(connection.provider, credentials)
     setSavingMeta(true)
     try {
       const updated = await patchConnection(id, { meta })
       applyConnection(updated)
+      refreshDeviceAccess(auth.uid)
+      setConfirmMeta(false)
       toast.success('Учётные данные обновлены')
     } catch (err) {
       toast.error(describeApiError(err))
@@ -102,10 +111,12 @@ export default function ConnectionDetailPage() {
   }
 
   async function handleSync() {
+    if (!canManage || syncing) return
     setSyncing(true)
     try {
       const updated = await syncConnection(id)
       applyConnection(updated)
+      refreshDeviceAccess(auth.uid)
       toast.success('Синхронизация выполнена')
     } catch (err) {
       toast.error(describeApiError(err))
@@ -115,9 +126,11 @@ export default function ConnectionDetailPage() {
   }
 
   async function handleDelete() {
+    if (!canManage || deleting) return
     setDeleting(true)
     try {
       await deleteConnection(id)
+      refreshDeviceAccess(auth.uid)
       toast.success('Соединение удалено')
       navigate('/')
     } catch (err) {
@@ -127,36 +140,41 @@ export default function ConnectionDetailPage() {
   }
 
   if (gate.busy) return <PageLoader gate={gate} />
-  if (!connection) return null
+  if (!current) return null
 
   const provider = CONNECTION_PROVIDERS.find(({ value }) => value === connection.provider)
   const providerLabel = provider?.label ?? connection.provider
 
+  const header = (
+    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 24, gap: 12, flexWrap: 'wrap' }}>
+      <div>
+        <h1 style={{ fontSize: 20, marginBottom: 4, wordBreak: 'break-all' }}>
+          {connection.name || `Соединение #${connection.id}`}
+        </h1>
+        <span style={{ fontSize: 12, color: colors.white[3] }}>
+          id: {connection.id} · {providerLabel}
+        </span>
+      </div>
+      <Button to="/#connections">← к списку</Button>
+    </div>
+  )
+
+  if (!canManage) return (
+    <div>
+      {header}
+      <DashCard>
+        <p>Доступ по приглашению. Устройства этого соединения доступны на главной странице.</p>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, marginTop: 16 }}>
+          <Button to="/#cams">Камеры</Button>
+          <Button to="/#switches">Выключатели</Button>
+        </div>
+      </DashCard>
+    </div>
+  )
+
   return (
     <div>
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'flex-start',
-          marginBottom: 24,
-          gap: 12,
-          flexWrap: 'wrap',
-        }}
-      >
-        <div>
-          <h1 style={{ fontSize: 20, marginBottom: 4, wordBreak: 'break-all' }}>
-            {connection.name || `Соединение #${connection.id}`}
-          </h1>
-          <span style={{ fontSize: 12, color: colors.white[3] }}>
-            id: {connection.id} · {providerLabel}
-          </span>
-        </div>
-        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
-          <Button onClick={() => navigate('/#connections')}>← к списку</Button>
-        </div>
-      </div>
-
+      {header}
       <div style={{ display: 'grid', gap: 24 }}>
         <DashCard>
           <div
@@ -203,7 +221,7 @@ export default function ConnectionDetailPage() {
             >
               Учётные данные ({providerLabel})
             </div>
-            <form onSubmit={handleSaveMeta}>
+            <form onSubmit={(event) => { event.preventDefault(); setConfirmMeta(true) }}>
               <ConnectionCredentials
                 key={connection.id}
                 provider={connection.provider}
@@ -282,12 +300,25 @@ export default function ConnectionDetailPage() {
           </Button>
         </DashCard>
 
+        <DashCard>
+          <AllowedUsersManager key={connection.id} connectionId={connection.id} />
+        </DashCard>
+
         <div style={{ fontSize: 11, color: colors.white[2] }}>
           Добавлено: {formatUnixTs(connection.added_at)} · Обновлено:{' '}
           {formatUnixTs(connection.updated_at)}
         </div>
       </div>
 
+      <ConfirmDialog
+        open={confirmMeta}
+        title="Обновить учётные данные?"
+        message="Если вы привяжете другой аккаунт провайдера, все приглашения на это соединение будут отозваны."
+        confirmLabel="Обновить"
+        onCancel={() => setConfirmMeta(false)}
+        onConfirm={handleSaveMeta}
+        loading={savingMeta}
+      />
       <ConfirmDialog
         open={confirmDelete}
         title="Удалить соединение?"

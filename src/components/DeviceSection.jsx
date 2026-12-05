@@ -34,7 +34,6 @@ function readCardOrder(key) {
 //   createTo       — маршрут кнопки создания (для плейсхолдера)
 //   createText     — подпись плейсхолдера ("+ Добавить …")
 //   emptyText      — текст при отсутствии элементов (плейсхолдер всё равно рендерится)
-//   ownerUid       — если задан, элементы фильтруются по ownuser === ownerUid (клиентский фильтр)
 //   iconSrc        — путь к иконке заголовка (справа от <h2>)
 //   addOptions     — [{ label, protoKey }]: если задан, плейсхолдер открывает меню
 //   defaultOpen    — начально развёрнута (по умолчанию true)
@@ -50,7 +49,6 @@ export default function DeviceSection({
   createTo,
   createText,
   emptyText,
-  ownerUid,
   iconSrc,
   addOptions,
   defaultOpen = true,

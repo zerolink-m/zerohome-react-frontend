@@ -136,6 +136,17 @@ export function saveProfileSnapshot(uid, profile) {
   }
 }
 
+export function clearDeviceListSnapshots(uid) {
+  if (uid == null) return
+  try {
+    const prefixes = ['cams', 'switches', 'connections'].map(type => `${PREFIX}${uid}:${type}:`)
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const key = localStorage.key(i)
+      if (key && prefixes.some(prefix => key.startsWith(prefix))) localStorage.removeItem(key)
+    }
+  } catch { /* снимки необязательны */ }
+}
+
 export function clearSnapshots() {
   try {
     const keys = []

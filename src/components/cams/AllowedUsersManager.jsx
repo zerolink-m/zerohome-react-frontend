@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
-import { listInvitations, createInvitation, deleteInvitation } from '../../api/invitations'
+import { listInvitations, createInvitation, deleteInvitation, connectionInvitationsEnabled } from '../../api/invitations'
+import { useAuth } from '../../context/AuthContext'
+import { refreshDeviceAccess, useDashboardRefreshKey } from '../../utils/dashboardRefresh'
 import { describeApiError } from '../../api/client'
 import { useToast } from '../../context/ToastContext'
 import { DEFAULT_LIMIT } from '../../api/pagination'
@@ -12,14 +14,17 @@ import { colors } from '../../styles/tokens'
 import { useLoadGate } from '../../hooks/useLoadGate'
 import PageLoader from '../PageLoader'
 
-export default function AllowedUsersManager({ camId, switchId, deviceType }) {
-  const deviceId = camId ?? switchId
-  const type = deviceType ?? (camId ? 'cams' : 'switches')
+export default function AllowedUsersManager({ camId, switchId, connectionId, deviceType }) {
+  const deviceId = camId ?? switchId ?? connectionId
+  const type = deviceType ?? (connectionId != null ? 'connections' : camId != null ? 'cams' : 'switches')
+  const isConnection = type === 'connections'
+  const { uid } = useAuth()
   const toast = useToast()
   const [invitations, setInvitations] = useState([])
   const [total, setTotal] = useState(0)
   const [filter, setFilter] = useState({ offset: 0, limit: DEFAULT_LIMIT })
   const [reloadTick, setReloadTick] = useState(0)
+  const accessRevision = useDashboardRefreshKey()
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState(null)
   const gate = useLoadGate(loading, loadError)
@@ -58,11 +63,11 @@ export default function AllowedUsersManager({ camId, switchId, deviceType }) {
     return () => {
       cancelled = true
     }
-  }, [deviceId, type, filter, reloadTick])
+  }, [deviceId, type, filter, reloadTick, accessRevision])
 
   async function handleInvite(e) {
     e.preventDefault()
-    if (!email.trim()) return
+    if (inviting || !email.trim() || (isConnection && !connectionInvitationsEnabled)) return
     setInviting(true)
     try {
       await createInvitation({ device_type: type, device_id: Number(deviceId), email: email.trim() })
@@ -80,7 +85,7 @@ export default function AllowedUsersManager({ camId, switchId, deviceType }) {
     setRemoving(true)
     try {
       await deleteInvitation(invId)
-      setReloadTick((v) => v + 1)
+      refreshDeviceAccess(uid)
       toast.success('Доступ отозван')
     } catch (e) {
       toast.error(describeApiError(e))
@@ -140,7 +145,9 @@ export default function AllowedUsersManager({ camId, switchId, deviceType }) {
         />
       )}
 
-      <form onSubmit={handleInvite} style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+      {isConnection && !connectionInvitationsEnabled ? (
+        <p style={{ fontSize: 13, color: 'var(--muted-text)' }}>Новые приглашения на соединения пока недоступны.</p>
+      ) : <form onSubmit={handleInvite} style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         <div style={{ minWidth: 220 }}>
           <InputField
             label="Email пользователя"
@@ -153,12 +160,14 @@ export default function AllowedUsersManager({ camId, switchId, deviceType }) {
         <Button small type="submit" disabled={inviting}>
           Пригласить
         </Button>
-      </form>
+      </form>}
 
       <ConfirmDialog
         open={!!removeTarget}
         title="Убрать доступ пользователя?"
-        message={`Пользователь ${removeTarget?.email} потеряет доступ к этому устройству.`}
+        message={isConnection
+          ? `Будет отозван доступ ${removeTarget?.email} через это соединение. Заменённые приглашения на отдельные устройства не восстановятся.`
+          : `Будет отозван доступ ${removeTarget?.email}, выданный этим приглашением.`}
         confirmLabel="Убрать"
         onCancel={() => setRemoveTarget(null)}
         onConfirm={() => handleRemove(removeTarget.id)}

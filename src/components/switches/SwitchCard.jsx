@@ -4,6 +4,7 @@ import DashCard from '../DashCard'
 import { setSwitchState } from '../../api/switches'
 import { ApiError } from '../../api/client'
 import { CODES } from '../../api/codes'
+import { describeDeviceError, supportsSwitchState } from '../../utils/deviceAccess'
 import { useToast } from '../../context/ToastContext'
 import { colors } from '../../styles/tokens'
 import { getState } from '../../api/authStore'
@@ -115,7 +116,7 @@ export default function SwitchCard({ switchItem }) {
       if (e instanceof ApiError && e.code === CODES.SERVER_ERROR) {
         toast.error('Устройство не отвечает')
       } else {
-        toast.error(e.message)
+        toast.error(describeDeviceError(e, 'Управление выключателем недоступно: устройство не найдено или доступ закрыт.'))
       }
     } finally {
       setSending(false)
@@ -155,7 +156,7 @@ export default function SwitchCard({ switchItem }) {
 
       {isSkud ? (
         <OpenSwitchButton switchItem={switchItem} fullWidth />
-      ) : (
+      ) : supportsSwitchState(switchItem.control_protocol) ? (
         <ToggleButton
           state={state}
           label={switchItem.name || `#${switchItem.id}`}
@@ -163,7 +164,7 @@ export default function SwitchCard({ switchItem }) {
           sending={sending}
           large={!Array.isArray(switchItem.control_metadata?.dp_codes) || switchItem.control_metadata.dp_codes.length <= 1}
         />
-      )}
+      ) : <p style={{ fontSize: 12, color: colors.white[4] }}>Управление не поддерживается</p>}
     </DashCard>
   )
 }

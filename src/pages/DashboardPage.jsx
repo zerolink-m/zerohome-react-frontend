@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
-import { useAuth } from '../context/AuthContext'
 import { listCams } from '../api/cams'
 import { listSwitches } from '../api/switches'
 import { listConnections } from '../api/connections'
@@ -24,7 +23,6 @@ const CONNECTION_ADD_OPTIONS = CONNECTION_PROVIDERS.map(({ label, value }) => ({
 const SECTION_IDS = ['cams', 'switches', 'connections']
 
 export default function DashboardPage() {
-  const { uid } = useAuth()
   // Меняется при клике по логотипу на главной: секции перемонтируются и заново грузят данные.
   const refreshKey = useDashboardRefreshKey()
   // Форсированное раскрытие секции по hash: sectionId либо null.
@@ -75,11 +73,7 @@ export default function DashboardPage() {
         headerAction={<Button small to="/cams/multi-view" className="multi-view-open">Multi-View</Button>}
       />
 
-      {/* Выключатели показываем ТОЛЬКО текущего пользователя (даже для admin).
-          API не поддерживает серверный фильтр по владельцу — фильтруем по ownuser
-          на клиенте внутри DeviceSection (см. TODO там).
-          Плоская модель: и мастер, и его каналы — отдельные карточки со своим
-          тумблером (мастер шлёт команду на все каналы, канал — на себя). */}
+      {/* Показываем доступные по API выключатели, в том числе приглашённые. */}
       <DeviceSection
         key={`switches-${refreshKey}`}
         sectionId="switches"
@@ -92,7 +86,6 @@ export default function DashboardPage() {
         createTo="/switches/new"
         createText="+ Добавить выключатель"
         emptyText="Выключатели не найдены"
-        ownerUid={uid}
         iconSrc="/static-a-content/icons/switches.svg"
         addOptions={SWITCH_ADD_OPTIONS}
         forceOpen={forceOpen === 'switches'}

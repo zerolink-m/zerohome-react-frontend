@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { getCam, isUfanetCamera } from '../api/cams'
+import { canManageDevice, describeDeviceError } from '../utils/deviceAccess'
 import { useToast } from '../context/ToastContext'
 import { useAuth } from '../context/AuthContext'
 import Button from '../components/Button'
@@ -14,10 +15,14 @@ import PageLoader from '../components/PageLoader'
 
 export default function CamLiveViewPage() {
   const { id } = useParams()
+  const { uid, role } = useAuth()
+  return <CamLiveView key={JSON.stringify([uid, id])} id={id} uid={uid} role={role} />
+}
+
+function CamLiveView({ id, uid, role }) {
   const toast = useToast()
   const navigate = useNavigate()
   const isMobile = useIsMobile()
-  const { uid, role } = useAuth()
 
   const [cam, setCam] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -27,8 +32,6 @@ export default function CamLiveViewPage() {
 
   useEffect(() => {
     let cancelled = false
-    setSharing(false)
-    setPtzUnsupported(false)
     async function load() {
       setLoading(true)
       try {
@@ -36,8 +39,8 @@ export default function CamLiveViewPage() {
         if (!cancelled) setCam(data)
       } catch (e) {
         if (cancelled) return
-        toast.error(e.message)
-        navigate('/')
+        toast.error(describeDeviceError(e, 'Камера не найдена или доступ к ней закрыт.'))
+        navigate('/#cams')
       } finally {
         if (!cancelled) setLoading(false)
       }
@@ -51,9 +54,9 @@ export default function CamLiveViewPage() {
 
   if (gate.busy) return <PageLoader gate={gate} />
   if (!cam || String(cam.id) !== String(id)) return null
-  const canShare = role === 'admin' || (uid != null && String(cam.owner) === String(uid))
+  const canShare = canManageDevice(cam, uid, role)
   const isUfanet = isUfanetCamera(cam)
-  const hasPtz = !isUfanet && !!cam.control_protocol
+  const hasPtz = !!cam.control_protocol && !ptzUnsupported
 
   return (
     <div>
@@ -72,7 +75,7 @@ export default function CamLiveViewPage() {
         </h1>
         <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
           {canShare && <Button onClick={() => setSharing(true)}>Поделиться</Button>}
-          {!isUfanet && <Button to={`/cams/${cam.id}/recordings${cam.record === 1 ? '' : '?archive=cloud'}`}>Архив записей</Button>}
+          <Button to={`/cams/${cam.id}/recordings`}>Архив записей</Button>
           <Button onClick={() => navigate(`/cams/${cam.id}`)}>← к камере</Button>
         </div>
       </div>
@@ -81,7 +84,7 @@ export default function CamLiveViewPage() {
         <VideoStreamUniversal camId={cam.id}>
           {!isMobile && hasPtz && <PTZControl camId={cam.id} onUnsupported={() => setPtzUnsupported(true)} />}
         </VideoStreamUniversal>
-        {isMobile && hasPtz && !ptzUnsupported && (
+        {isMobile && hasPtz && (
           <DashCard>
             <PTZControl camId={cam.id} onUnsupported={() => setPtzUnsupported(true)} />
           </DashCard>

@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { Link } from 'react-router'
-import { getNode, listNodes, patchNode } from '../api/nodes'
+import { getNode, isNodeCapacity, listNodes, patchNode } from '../api/nodes'
 import Button from '../components/Button'
 import DashCard from '../components/DashCard'
 import InputField from '../components/InputField'
@@ -36,8 +36,12 @@ function flagValue(value) {
   return value === true || value === 1 || value === '1'
 }
 
-function setFlagValue(previous, next) {
-  return typeof previous === 'number' ? (next ? 1 : 0) : Boolean(next)
+const CAPACITY_FUNCTIONS = new Set(['ingest', 'motion'])
+
+function parseCapacity(value) {
+  const text = String(value ?? '').trim()
+  if (text === '') return null
+  return /^\d+$/.test(text) ? Number(text) : NaN
 }
 
 function sameJson(left, right) {
@@ -90,29 +94,38 @@ function SettingControl({ name, value, savedValue, onChange }) {
   )
 }
 
-function CapabilityCard({ name, policy, onChange }) {
+function CapabilityCard({ name, policy, saving, onChange }) {
+  const hintId = useId()
   const item = asRecord(policy)
   const supported = flagValue(item.supported)
   const enabled = flagValue(item.enabled)
-  const capacity = item.capacity ?? null
 
   return (
     <DashCard style={{ padding: 16, minWidth: 0 }}>
       <h3 style={{ fontSize: 14, margin: '0 0 14px', overflowWrap: 'anywhere' }}>{name}</h3>
       <div style={{ display: 'grid', gap: 14 }}>
-        <ValueDisplay label="Поддерживается" value={supported ? 'Да' : 'Нет'} />
+        <ValueDisplay label="Поддерживается (только просмотр)" value={supported ? 'Да' : 'Нет'} />
         <div>
           <div style={{ color: colors.white[3], fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 8 }}>Включено</div>
-          <Toggle checked={enabled} onChange={(next) => onChange('enabled', setFlagValue(item.enabled, next))} label={`${name}: включено`} />
+          <Toggle checked={enabled} disabled={saving || (!supported && !enabled)} onChange={(next) => onChange('enabled', next)} label={`${name}: включено`} />
         </div>
-        <div>
-          <div style={{ color: colors.white[3], fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 3 }}>Ёмкость</div>
-          <InputField label="Число или без лимита" type="number" min={0} step="any" value={capacity == null ? '' : capacity} placeholder="Без лимита" onChange={(event) => {
-            const raw = event.target.value
-            onChange('capacity', raw === '' ? null : Number(raw))
-          }} />
-          <div style={{ color: colors.white[3], fontSize: 11, marginTop: -12 }}>Пустое поле означает `null` — без лимита.</div>
-        </div>
+        {CAPACITY_FUNCTIONS.has(name) && (
+          <div>
+            <InputField
+              label={`${name}: лимит камер`}
+              inputMode="numeric"
+              value={item.capacity ?? ''}
+              placeholder="Без лимита"
+              disabled={saving}
+              aria-describedby={hintId}
+              error={!isNodeCapacity(parseCapacity(item.capacity)) ? 'Введите целое число от 0 или оставьте поле пустым.' : undefined}
+              onChange={(event) => onChange('capacity', event.target.value)}
+            />
+            <div id={hintId} style={{ color: colors.white[4], fontSize: 12, marginTop: -8 }}>
+              Пусто — без лимита. 0 — не назначать камеры. Положительное целое число — максимум камер для этой функции.
+            </div>
+          </div>
+        )}
       </div>
     </DashCard>
   )
@@ -202,8 +215,23 @@ export default function AdminNodesPage() {
     setEditError(null)
   }
 
+  const capabilitiesPatch = {}
+  let invalidCapacity = false
+  for (const [name, rawPolicy] of Object.entries(capabilitiesDraft)) {
+    const policy = asRecord(rawPolicy)
+    const saved = asRecord(savedCapabilities[name])
+    const changed = {}
+    if (flagValue(policy.enabled) !== flagValue(saved.enabled)) changed.enabled = flagValue(policy.enabled)
+    if (CAPACITY_FUNCTIONS.has(name)) {
+      const capacity = parseCapacity(policy.capacity)
+      if (!isNodeCapacity(capacity)) invalidCapacity = true
+      else if (capacity !== (saved.capacity ?? null)) changed.capacity = capacity
+    }
+    if (Object.keys(changed).length) capabilitiesPatch[name] = changed
+  }
+
   async function save() {
-    if (!node || node.node_id !== selectedId || detailLoading || saving) return
+    if (!node || node.node_id !== selectedId || detailLoading || saving || invalidCapacity) return
     const settingsPatch = {}
     for (const [key, value] of Object.entries(settingsDraft)) {
       if (isSensitive(key, savedSettings[key])) continue
@@ -215,18 +243,9 @@ export default function AdminNodesPage() {
       if (!sameJson(next, savedSettings[key])) settingsPatch[key] = next
     }
 
-    for (const [name, rawPolicy] of Object.entries(capabilitiesDraft)) {
-      const policy = asRecord(rawPolicy)
-      const capacity = policy.capacity
-      if (capacity !== null && capacity !== undefined && (!Number.isFinite(Number(capacity)) || Number(capacity) < 0)) {
-        setEditError(`Ёмкость «${name}» должна быть неотрицательным числом или null.`)
-        return
-      }
-    }
-
     const patch = {}
     if (Object.keys(settingsPatch).length) patch.settings = settingsPatch
-    if (!sameJson(capabilitiesDraft, savedCapabilities)) patch.capabilities = capabilitiesDraft
+    if (Object.keys(capabilitiesPatch).length) patch.capabilities = capabilitiesPatch
     if (!Object.keys(patch).length) {
       toast.info('Изменений для сохранения нет')
       return
@@ -252,8 +271,7 @@ export default function AdminNodesPage() {
     const saved = savedSettings[key]
     return !isSensitive(key, saved) && !sameJson(settingValueForSave(value, saved), saved)
   })
-  const capabilitiesChanged = !sameJson(capabilitiesDraft, savedCapabilities)
-  const dirty = settingsChanged || capabilitiesChanged
+  const dirty = settingsChanged || Object.keys(capabilitiesPatch).length > 0
 
   return (
     <div>
@@ -341,14 +359,14 @@ export default function AdminNodesPage() {
                 <section aria-labelledby="node-capabilities-title">
                   <div style={{ margin: '0 0 12px' }}>
                     <h2 id="node-capabilities-title" style={{ fontSize: 16, margin: 0 }}>Политики возможностей</h2>
-                    <p style={{ fontSize: 12, color: colors.white[4], lineHeight: 1.5, margin: '5px 0 0' }}>Для каждой возможности можно изменить активность и лимит ёмкости.</p>
+                    <p style={{ fontSize: 12, color: colors.white[4], lineHeight: 1.5, margin: '5px 0 0' }}>Лимит камер настраивается отдельно для ingest и motion. Кластер учитывает изменения при следующей сверке назначений.</p>
                   </div>
                   {Object.keys(capabilitiesDraft).length === 0 ? (
                     <DashCard><div style={{ color: colors.white[4], fontSize: 13 }}>Политики возможностей не заданы.</div></DashCard>
                   ) : (
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))', gap: 12 }}>
                       {Object.entries(capabilitiesDraft).map(([name, policy]) => (
-                        <CapabilityCard key={name} name={name} policy={policy} onChange={(field, value) => updateCapability(name, field, value)} />
+                        <CapabilityCard key={name} name={name} policy={policy} saving={saving} onChange={(field, value) => updateCapability(name, field, value)} />
                       ))}
                     </div>
                   )}
@@ -356,7 +374,7 @@ export default function AdminNodesPage() {
 
                 {editError && <div role="alert" style={{ padding: 12, borderRadius: 10, border: `1px solid ${colors.statuses.red.border}`, background: colors.statuses.red.bg, color: colors.statuses.red.text, fontSize: 12 }}>{editError}</div>}
                 <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-                  <Button variant="accent" onClick={save} loading={saving} disabled={!dirty}>Сохранить изменения</Button>
+                  <Button variant="accent" onClick={save} loading={saving} disabled={!dirty || invalidCapacity}>Сохранить изменения</Button>
                   <Button onClick={() => loadNode(node.node_id)} disabled={saving}>Сбросить</Button>
                 </div>
               </>

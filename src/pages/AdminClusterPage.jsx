@@ -11,6 +11,15 @@ import { colors } from '../styles/tokens'
 
 const PAGE_SIZE = 25
 
+function unassignedReasonLabel(reason) {
+  switch (reason) {
+    case 'capacity_exhausted': return 'лимит подходящих нод исчерпан'
+    case 'no_capable_node': return 'нет подходящей ноды'
+    case 'unowned': return 'нет владельца'
+    default: return reason || 'причина неизвестна'
+  }
+}
+
 function secondsLabel(value) {
   if (value == null) return '—'
   const seconds = Math.max(0, Math.floor(Number(value) || 0))
@@ -138,7 +147,7 @@ export default function AdminClusterPage() {
                   {cluster.unassigned.map((item, index) => (
                     <div key={`${item.function}:${item.resource_id}:${index}`} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', padding: 11, borderRadius: 12, background: colors.statuses.yellow.bg, border: `1px solid ${colors.statuses.yellow.border}` }}>
                       <span style={{ fontSize: 12, overflowWrap: 'anywhere' }}>{item.function} · ресурс {item.resource_id}</span>
-                      <Pill variant="yellow">{item.reason === 'no_capable_node' ? 'нет подходящей ноды' : 'нет владельца'}</Pill>
+                      <Pill variant="yellow">{unassignedReasonLabel(item.reason)}</Pill>
                     </div>
                   ))}
                 </div>
@@ -149,7 +158,10 @@ export default function AdminClusterPage() {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 360px), 1fr))', gap: 16, alignItems: 'start' }}>
             <DashCard style={{ padding: 18 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: 12, flexWrap: 'wrap' }}>
-                <h2 style={{ fontSize: 15, margin: 0 }}>Назначения</h2>
+                <div>
+                  <h2 style={{ fontSize: 15, margin: 0 }}>Назначения</h2>
+                  <div style={{ color: colors.white[4], fontSize: 12, marginTop: 5 }}>Только просмотр — назначениями управляет кластер.</div>
+                </div>
                 <span style={{ color: colors.white[4], fontSize: 12 }}>{total} всего</span>
               </div>
               {assignments.length === 0 ? <div style={{ color: colors.white[4], fontSize: 13 }}>Назначений нет.</div> : (

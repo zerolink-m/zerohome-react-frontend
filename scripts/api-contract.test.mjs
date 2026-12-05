@@ -108,6 +108,8 @@ test('ZeroCams API adapters use documented paths, auth and request envelopes', a
   const storage = new Map()
   globalThis.window = { navigator, matchMedia: () => ({ matches: false }), addEventListener() {} }
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    get length() { return storage.size },
+    key: index => [...storage.keys()][index] ?? null,
     getItem: key => storage.get(key) ?? null,
     setItem: (key, value) => storage.set(key, value),
     removeItem: key => storage.delete(key),
@@ -160,24 +162,86 @@ test('ZeroCams API adapters use documented paths, auth and request envelopes', a
       })
     }
 
+    await t.test('connection invitations respect rollout and repeat accept is successful', async () => {
+      const invitations = await api('invitations')
+      const invitation = { device_type: 'connections', device_id: 7, email: 'guest@example.test' }
+      calls = []
+      reply = () => json(null, '007')
+      assert.equal(await invitations.acceptInvitation(7), null)
+      assert.equal(calls[0].url.pathname, '/v1/invitations/7/accept')
+      for (const code of ['396', '397']) {
+        reply = () => json(null, code, 400)
+        await assert.rejects(invitations.acceptInvitation(7), { code, httpStatus: 400 })
+      }
+      assert.equal(invitations.connectionInvitationsEnabled, process.env.VITE_CONNECTION_INVITATIONS !== 'false')
+      calls = []
+      if (invitations.connectionInvitationsEnabled) {
+        reply = call => json(call.url.pathname.endsWith('/bulk') ? { invitations: [invitation] } : { invitation }, '039')
+        assert.deepEqual(await invitations.createInvitation(invitation), invitation)
+        assert.deepEqual(await invitations.createInvitationsBulk([invitation]), [invitation])
+        assert.deepEqual(calls.map(call => call.body.data), [{ invitation }, { invitations: [invitation] }])
+      } else {
+        await assert.rejects(invitations.createInvitation(invitation), { message: invitations.CONNECTION_INVITATIONS_DISABLED })
+        await assert.rejects(invitations.createInvitationsBulk([invitation]), { message: invitations.CONNECTION_INVITATIONS_DISABLED })
+        assert.equal(calls.length, 0)
+      }
+    })
+
+    await t.test('shared connections distinguish the guest from the owner and admin', async () => {
+      const { listConnections, canManageConnection } = await api('connections')
+      const connection = { id: 7, uid: 3, enabled: 1, meta: {}, last_sync_error: null }
+      reply = () => json({ connections: [connection], settings: { total: 1 } })
+      const { items } = await listConnections()
+      assert.deepEqual(items, [connection])
+      assert.equal(canManageConnection(items[0], { uid: 8, role: 'user' }), false)
+      assert.equal(canManageConnection(items[0], { uid: '3', role: 'user' }), true)
+      assert.equal(canManageConnection(items[0], { uid: 8, role: 'admin' }), true)
+    })
+
+    await t.test('device access changes drop list snapshots only for the current user', async () => {
+      const { clearDeviceListSnapshots, saveListSnapshot, loadListSnapshot, saveProfileSnapshot, loadProfileSnapshot } = await api('snapshots')
+      const filter = { offset: 25, limit: 25 }
+      const data = { items: [{ id: 7 }], total: 26 }
+      const types = ['cams', 'switches', 'connections']
+      for (const type of types) {
+        saveListSnapshot(3, type, filter, data)
+        saveListSnapshot(8, type, filter, data)
+      }
+      const profile = { id: 3, name: 'Owner' }
+      saveProfileSnapshot(3, profile)
+      clearDeviceListSnapshots(3)
+      for (const type of types) {
+        assert.equal(loadListSnapshot(3, type, filter), null)
+        assert.deepEqual(loadListSnapshot(8, type, filter), data)
+      }
+      assert.deepEqual(loadProfileSnapshot(3), profile)
+    })
+
     await t.test('node updates omit read-only capability support flags', async () => {
       calls = []
       const settings = { workers: 4 }
       const capabilities = {
-        hls: { supported: true, enabled: false, capacity: null },
-        webrtc: { supported: false, enabled: true, capacity: 0 },
+        hls: { supported: true, enabled: false },
+        ingest: { supported: true, capacity: null },
+        motion: { supported: false, capacity: 0 },
       }
       reply = () => json({ node: { capabilities } }, '002')
       const result = await (await api('nodes')).patchNode('node-1', { settings, capabilities })
       assert.deepEqual(calls[0].body.data.node, {
         settings,
         capabilities: {
-          hls: { enabled: false, capacity: null },
-          webrtc: { enabled: true, capacity: 0 },
+          hls: { enabled: false },
+          ingest: { capacity: null },
+          motion: { capacity: 0 },
         },
       })
       assert.equal(capabilities.hls.supported, true)
-      assert.equal(result.node.capabilities.webrtc.supported, false)
+      assert.equal(result.node.capabilities.motion.supported, false)
+      const { patchNode } = await api('nodes')
+      await patchNode('node-1', { capabilities: { motion: { capacity: 3 } } })
+      assert.deepEqual(calls[1].body.data.node.capabilities, { motion: { capacity: 3 } })
+      await assert.rejects(async () => patchNode('node-1', { capabilities: { motion: { capacity: -1 } } }), TypeError)
+      assert.equal(calls.length, 2)
     })
 
     await t.test('media URL paths and tokens', async () => {

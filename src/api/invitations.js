@@ -2,10 +2,23 @@ import { request, wrapBody, optionalWriteBody } from './client'
 import { bulkResource } from './bulk'
 import { buildQuery, normalizeList, LIMIT_MAX } from './pagination'
 
-export const { get: getInvitationsBulk, create: createInvitationsBulk, delete: deleteInvitationsBulk } = bulkResource('/invitations', 'invitations')
+const { get: getInvitationsBulk, create: createBulk, delete: deleteInvitationsBulk } = bulkResource('/invitations', 'invitations')
+export { getInvitationsBulk, deleteInvitationsBulk }
+
+// На старом API создание можно временно выключить при сборке.
+export const connectionInvitationsEnabled = import.meta.env.VITE_CONNECTION_INVITATIONS !== 'false'
+export const CONNECTION_INVITATIONS_DISABLED = 'Приглашения на соединения пока недоступны на этом сервере.'
+
+export async function createInvitationsBulk(rows, options) {
+  if (!connectionInvitationsEnabled && rows.some((row) => row.device_type === 'connections')) {
+    throw new Error(CONNECTION_INVITATIONS_DISABLED)
+  }
+  return createBulk(rows, options)
+}
 
 // POST /v1/invitations — создать приглашение. data.invitation (status = pending).
-export function createInvitation({ device_type, device_id, email }, options) {
+export async function createInvitation({ device_type, device_id, email }, options) {
+  if (device_type === 'connections' && !connectionInvitationsEnabled) throw new Error(CONNECTION_INVITATIONS_DISABLED)
   return request('/invitations', { method: 'POST', body: wrapBody('invitation', { device_type, device_id, email }, options) })
     .then(data => data.invitation)
 }
@@ -18,7 +31,7 @@ export function listInvitations(filter = { limit: LIMIT_MAX }) {
 
 // POST /v1/invitations/{id}/accept — принять (адресат или admin). Тела нет. Ответ: data.invitation.
 export function acceptInvitation(id) {
-  return request(`/invitations/${id}/accept`, { method: 'POST' }).then(data => data.invitation)
+  return request(`/invitations/${id}/accept`, { method: 'POST' }).then(data => data?.invitation ?? null)
 }
 
 // POST /v1/invitations/{id}/decline — отклонить (приглашение удаляется). Тела нет.

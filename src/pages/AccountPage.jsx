@@ -8,6 +8,7 @@ import { listInvitations, acceptInvitation, declineInvitation } from '../api/inv
 import { listSessions, deleteSession } from '../api/sessions'
 import { describeApiError } from '../api/client'
 import { DEFAULT_LIMIT } from '../api/pagination'
+import { refreshDeviceAccess } from '../utils/dashboardRefresh'
 import DashCard from '../components/DashCard'
 import InputField from '../components/InputField'
 import Button from '../components/Button'
@@ -21,6 +22,8 @@ import { formatUnixTs, formatSessionDate } from '../utils/format'
 import DebugConsole from '../components/DebugConsole'
 import { useLoadGate } from '../hooks/useLoadGate'
 import PageLoader from '../components/PageLoader'
+
+const invitationDeviceLabels = new Map([['cams', 'Камера'], ['switches', 'Выключатель'], ['connections', 'Соединение']])
 
 export default function AccountPage() {
   const { profile, role, refreshProfile, uid, sid, logout } = useAuth()
@@ -61,8 +64,9 @@ export default function AccountPage() {
   const [loadingInvitations, setLoadingInvitations] = useState(false)
   const gate2 = useLoadGate(loadingInvitations)
   const [invitationsOpen, setInvitationsOpen] = useState(false)
+  const [acceptTarget, setAcceptTarget] = useState(null)
   const [declineTarget, setDeclineTarget] = useState(null)
-  const [decliding, setDeciding] = useState(false)
+  const [deciding, setDeciding] = useState(false)
   const [invitationRevision, setInvitationRevision] = useState(0)
   const isRecipient = (inv) => Boolean(invitationEmail && inv?.email?.trim().toLowerCase() === invitationEmail.toLowerCase())
 
@@ -85,8 +89,13 @@ export default function AccountPage() {
       setLoadingInvitations(true)
       try {
         const data = await listInvitations({ ...invFilter, search: invitationEmail, search_column: 'email', search_method: 'equals' })
-        if (!cancelled)
-          setInvitations({ items: data.items || [], total: data.total ?? (data.items || []).length })
+        if (cancelled) return
+        const total = data.total ?? data.items.length
+        if (invFilter.offset > 0 && invFilter.offset >= total) {
+          setInvFilter({ ...invFilter, offset: Math.floor(Math.max(0, total - 1) / invFilter.limit) * invFilter.limit })
+          return
+        }
+        setInvitations({ items: data.items, total })
       } catch (e) {
         if (!cancelled) toast.error(describeApiError(e))
       } finally {
@@ -103,32 +112,29 @@ export default function AccountPage() {
   // POST /v1/invitations/{id}/accept — принимает адресат (или admin).
   // POST /v1/invitations/{id}/decline — отклонение, приглашение удаляется.
   async function handleAccept(invitation) {
-    if (!isRecipient(invitation)) return
-    const { id } = invitation
+    if (!isRecipient(invitation) || deciding) return
+    setDeciding(true)
     try {
-      await acceptInvitation(id)
-      setInvitations((prev) => ({
-        ...prev,
-        items: prev.items.map((inv) =>
-          inv.id === id ? { ...inv, status: 'accepted', updated_at: Math.floor(Date.now() / 1000) } : inv,
-        ),
-      }))
+      await acceptInvitation(invitation.id)
+      refreshDeviceAccess(uid)
       toast.success('Приглашение принято')
     } catch (e) {
       toast.error(describeApiError(e))
+    } finally {
+      setInvitationRevision((current) => current + 1)
+      setDeciding(false)
+      setAcceptTarget(null)
     }
   }
 
   async function handleDecline(invitation) {
-    if (!isRecipient(invitation)) return
+    if (!isRecipient(invitation) || deciding) return
     setDeciding(true)
     try {
       await declineInvitation(invitation.id)
-      toast.success('Приглашение отклонено')
-      if (invFilter.offset > 0 && invitations.items.length === 1) {
-        setInvFilter((current) => current === invFilter ? { ...current, offset: Math.max(0, current.offset - current.limit) } : current)
-      }
+      refreshDeviceAccess(uid)
       setInvitationRevision((current) => current + 1)
+      toast.success(invitation.status === 'accepted' ? 'Вы отказались от доступа' : 'Приглашение отклонено')
     } catch (e) {
       toast.error(describeApiError(e))
     } finally {
@@ -351,7 +357,7 @@ export default function AccountPage() {
                     <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                       <span>#{inv.device_id}</span>
                       <Pill variant="default">
-                        {inv.device_type === 'switches' ? 'Выключатель' : 'Камера'}
+                        {invitationDeviceLabels.get(inv.device_type) ?? 'Устройство'}
                       </Pill>
                       <Pill variant={inv.status === 'accepted' ? 'green' : 'yellow'}>
                         {inv.status === 'accepted' ? 'принято' : 'ожидает'}
@@ -366,12 +372,12 @@ export default function AccountPage() {
                   </div>
                   <div style={{ display: 'flex', gap: 8 }}>
                     {inv.status === 'pending' && (
-                      <Button small onClick={() => handleAccept(inv)}>
+                      <Button small disabled={deciding} onClick={() => inv.device_type === 'connections' ? setAcceptTarget(inv) : handleAccept(inv)}>
                         Принять
                       </Button>
                     )}
-                    <Button small onClick={() => setDeclineTarget(inv)}>
-                      Отклонить
+                    <Button small disabled={deciding} onClick={() => setDeclineTarget(inv)}>
+                      {inv.status === 'accepted' ? 'Отказаться от доступа' : 'Отклонить'}
                     </Button>
                   </div>
                 </div>
@@ -663,13 +669,25 @@ export default function AccountPage() {
       </div>
 
       <ConfirmDialog
+        open={!!acceptTarget}
+        title="Принять приглашение на соединение?"
+        message="Вы получите доступ к доступным устройствам этого соединения, включая будущие. Прежние приглашения на отдельные устройства этого соединения будут удалены и не восстановятся, если доступ отзовут."
+        confirmLabel="Принять"
+        onCancel={() => setAcceptTarget(null)}
+        onConfirm={() => handleAccept(acceptTarget)}
+        loading={deciding}
+      />
+
+      <ConfirmDialog
         open={!!declineTarget}
-        title="Отклонить приглашение?"
-        message="Вы потеряете доступ к этому устройству."
-        confirmLabel="Отклонить"
+        title={declineTarget?.status === 'accepted' ? 'Отказаться от доступа?' : 'Отклонить приглашение?'}
+        message={declineTarget?.status !== 'accepted' ? 'Приглашение будет удалено.' : declineTarget.device_type === 'connections'
+          ? 'Вы потеряете доступ, выданный через это соединение. Прежние приглашения на отдельные устройства не восстановятся.'
+          : 'Вы потеряете доступ, выданный этим приглашением.'}
+        confirmLabel={declineTarget?.status === 'accepted' ? 'Отказаться от доступа' : 'Отклонить'}
         onCancel={() => setDeclineTarget(null)}
         onConfirm={() => handleDecline(declineTarget)}
-        loading={decliding}
+        loading={deciding}
       />
 
       <ConfirmDialog

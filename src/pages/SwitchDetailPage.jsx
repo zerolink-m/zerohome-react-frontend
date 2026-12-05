@@ -3,7 +3,7 @@ import { useLocation, useNavigate, useParams } from 'react-router'
 import { findDevicePreview } from '../api/snapshots'
 import { getState } from '../api/authStore'
 import { getSwitch, patchSwitch, deleteSwitch } from '../api/switches'
-import { ApiError } from '../api/client'
+import { ApiError, describeApiError } from '../api/client'
 import { CODES } from '../api/codes'
 import { useAuth } from '../context/AuthContext'
 import { useToast } from '../context/ToastContext'
@@ -16,7 +16,6 @@ import Divider from '../components/Divider'
 import ConfirmDialog from '../components/ConfirmDialog'
 import AllowedUsersManager from '../components/cams/AllowedUsersManager'
 import SharesManager from '../components/SharesManager'
-import CollapsibleSection from '../components/CollapsibleSection'
 import ShareLinkDialog from '../components/cams/ShareLinkDialog'
 import StateToggle from '../components/switches/StateToggle'
 import OpenSwitchButton, { SKUD_PROTOCOL } from '../components/switches/OpenSwitchButton'
@@ -26,6 +25,7 @@ import ControlMetaTuyaCloud, { DEFAULT_TUYA_CLOUD } from '../components/switches
 import ControlMetaCustom from '../components/switches/ControlMetaCustom'
 import { customFormToControlmeta, controlmetaToCustomForm } from '../utils/controlmeta'
 import { colors } from '../styles/tokens'
+import { canManageDevice, describeDeviceError, supportsSwitchState } from '../utils/deviceAccess'
 import { formatUnixTs } from '../utils/format'
 import { useLoadGate } from '../hooks/useLoadGate'
 import PageLoader from '../components/PageLoader'
@@ -54,14 +54,16 @@ function controlmetaToForm(proto, meta) {
 export default function SwitchDetailPage() {
   const { id } = useParams()
   const { uid, role } = useAuth()
+  return <SwitchDetails key={JSON.stringify([uid, id])} id={id} uid={uid} role={role} />
+}
+
+function SwitchDetails({ id, uid, role }) {
   const toast = useToast()
   const navigate = useNavigate()
   const location = useLocation()
   const preview = findDevicePreview(uid, 'switches', id, location.state)
   const [switchItem, setSwitchItem] = useState(null)
-  const [verifiedId, setVerifiedId] = useState(null)
-  const current = verifiedId === `${uid}:${id}`
-  const displaySwitch = current ? switchItem : preview
+  const displaySwitch = switchItem ?? preview
   const [loading, setLoading] = useState(true)
   const gate = useLoadGate(loading)
   const [editing, setEditing] = useState(false)
@@ -77,39 +79,40 @@ export default function SwitchDetailPage() {
   const [sharing, setSharing] = useState(false)
   const [sharesRefresh, setSharesRefresh] = useState(0)
 
-  const canManage = current && !!switchItem && (role === 'admin' || switchItem.owner === uid)
-  const hasFullData = current && !!switchItem && 'control_metadata' in switchItem
+  const canManage = canManageDevice(switchItem, uid, role)
+  const hasFullData = !!switchItem && 'control_metadata' in switchItem
   const isSkud = switchItem?.control_protocol === SKUD_PROTOCOL
-  // tuya_cloud-выключатели заводятся только автоматически из соединений:
-  // их control_metadata редактировать нельзя, и удалять напрямую тоже.
-  const isAuto = !!switchItem && switchItem.control_protocol === 'tuya_cloud'
-
-  async function load() {
-    setLoading(true)
-    try {
-      const data = await getSwitch(id)
-      if (getState().uid !== uid) return
-      setSwitchItem(data)
-      setVerifiedId(`${uid}:${id}`)
-      setName(data.name || '')
-      setNotify(data.notify ? 1 : 0)
-      if ('control_metadata' in data) {
-        setControlMetadata(controlmetaToForm(data.control_protocol, data.control_metadata))
-      }
-    } catch (e) {
-      toast.error(e.message)
-      navigate('/switches')
-    } finally {
-      setLoading(false)
-    }
-  }
+  const isAuto = isSkud || switchItem?.control_protocol === 'tuya_cloud'
+  const canEdit = canManage && !isAuto
+  const settingsTabs = isAuto ? TABS.filter(({ key }) => key === 'push-settings' || key === 'share') : TABS
 
   useEffect(() => {
+    let active = true
+    async function load() {
+      try {
+        const data = await getSwitch(id)
+        if (!active || getState().uid !== uid) return
+        setSwitchItem(data)
+        setName(data.name || '')
+        setNotify(data.notify ? 1 : 0)
+        if ('control_metadata' in data) {
+          setControlMetadata(controlmetaToForm(data.control_protocol, data.control_metadata))
+        }
+      } catch (e) {
+        if (!active) return
+        toast.error(describeDeviceError(e, 'Выключатель не найден или доступ к нему закрыт.'))
+        navigate('/#switches')
+      } finally {
+        if (active) setLoading(false)
+      }
+    }
     load()
+    return () => { active = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, uid])
 
   async function toggleEnabled() {
+    if (!canEdit) return
     try {
       const updated = await patchSwitch(id, { enabled: switchItem.enabled ? 0 : 1 })
       setSwitchItem(updated)
@@ -122,6 +125,7 @@ export default function SwitchDetailPage() {
   }
 
   async function handleSave() {
+    if (!canEdit) return
     setSaving(true)
     try {
       const body = { name, notify: Number(notify) }
@@ -147,12 +151,8 @@ export default function SwitchDetailPage() {
     } catch (e) {
       if (e instanceof ApiError && e.code === CODES.TUYA_LOCAL_NOT_ALLOWED) {
         toast.error('Локальное управление Tuya недоступно для вашего аккаунта')
-      } else if (e instanceof ApiError && e.code === CODES.FORBIDDEN_RESOURCE) {
-        toast.error(
-          'Это авто-выключатель, полученный из соединения. Изменять можно только название, статус и уведомления.',
-        )
       } else {
-        toast.error(e.message)
+        toast.error(describeApiError(e))
       }
     } finally {
       setSaving(false)
@@ -161,24 +161,19 @@ export default function SwitchDetailPage() {
   }
 
   async function handleDelete() {
+    if (!canEdit) return
     setDeleting(true)
     try {
       await deleteSwitch(id)
       toast.success('Выключатель удалён')
-      navigate('/switches')
+      navigate('/#switches')
     } catch (e) {
-      if (e instanceof ApiError && e.code === CODES.FORBIDDEN_RESOURCE) {
-        toast.error(
-          'Авто-выключатель нельзя удалить напрямую — удалите его в приложении провайдера или удалите соединение.',
-        )
-      } else {
-        toast.error(e.message)
-      }
+      toast.error(describeApiError(e))
       setDeleting(false)
     }
   }
 
-  if (!current && displaySwitch) return (
+  if (!switchItem && displaySwitch) return (
     <div style={{ display: 'grid', gap: 16 }}>
       <DashCard>
         <h1 style={{ fontSize: 20 }}>{displaySwitch.name || `Выключатель #${id}`}</h1>
@@ -191,7 +186,7 @@ export default function SwitchDetailPage() {
     </div>
   )
   if (gate.busy) return <PageLoader gate={gate} />
-  if (!current || !switchItem) return null
+  if (!switchItem) return null
 
   return (
     <div>
@@ -215,18 +210,18 @@ export default function SwitchDetailPage() {
         </div>
         <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
           <Button onClick={() => navigate('/#switches')}>← к списку</Button>
-          {canManage && <Toggle aria-label="Выключатель включён" checked={!!switchItem.enabled} onChange={() => setConfirmEnabled(true)} />}
+          {canEdit && <Toggle aria-label="Выключатель включён" checked={!!switchItem.enabled} onChange={() => setConfirmEnabled(true)} />}
           {canManage && (
             <Button
               onClick={() => {
                 setEditing((v) => !v)
-                setActiveTab('main')
+                setActiveTab(settingsTabs[0].key)
               }}
             >
-              {editing ? 'Отменить' : 'Редактировать'}
+              {editing ? 'Закрыть' : isAuto ? 'Доступ и уведомления' : 'Редактировать'}
             </Button>
           )}
-          {canManage && !isAuto && <Button onClick={() => setConfirmDelete(true)}>Удалить</Button>}
+          {canEdit && <Button onClick={() => setConfirmDelete(true)}>Удалить</Button>}
         </div>
       </div>
 
@@ -237,23 +232,15 @@ export default function SwitchDetailPage() {
           </div>
           {isSkud ? (
             <OpenSwitchButton key={switchItem.id} switchItem={switchItem} />
-          ) : (
+          ) : supportsSwitchState(switchItem.control_protocol) ? (
             <StateToggle switchId={switchItem.id} large={!Array.isArray(switchItem.control_metadata?.dp_codes) || switchItem.control_metadata.dp_codes.length <= 1} />
-          )}
+          ) : <p style={{ fontSize: 13, color: colors.white[4] }}>Управление не поддерживается</p>}
         </DashCard>
-
-        {current && !!switchItem && !canManage && (
-          <DashCard>
-            <CollapsibleSection key={switchItem.id} title="Настройки уведомлений">
-              <SwitchPushSettings switchId={switchItem.id} />
-            </CollapsibleSection>
-          </DashCard>
-        )}
 
         {canManage && editing && (
           <DashCard>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 20 }}>
-              {TABS.map((tab) => (
+              {settingsTabs.map((tab) => (
                 <Button
                   key={tab.key}
                   small
@@ -387,7 +374,7 @@ export default function SwitchDetailPage() {
       </div>
 
       <ConfirmDialog
-        open={confirmDelete}
+        open={canEdit && confirmDelete}
         title="Удалить выключатель?"
         message="Устройство будет удалено без возможности восстановления."
         onCancel={() => setConfirmDelete(false)}
@@ -396,7 +383,7 @@ export default function SwitchDetailPage() {
       />
 
       <ConfirmDialog
-        open={confirmEnabled}
+        open={canEdit && confirmEnabled}
         title={switchItem.enabled ? 'Выключить устройство?' : 'Включить устройство?'}
         message={
           switchItem.enabled
@@ -409,7 +396,7 @@ export default function SwitchDetailPage() {
       />
 
       <ConfirmDialog
-        open={confirmSave}
+        open={canEdit && confirmSave}
         title="Сохранить изменения?"
         message="Настройки выключателя будут обновлены."
         confirmLabel="Сохранить"
@@ -419,7 +406,7 @@ export default function SwitchDetailPage() {
       />
 
       <ShareLinkDialog
-        open={sharing}
+        open={canManage && sharing}
         switchId={switchItem.id}
         deviceType="switches"
         type="device_use"

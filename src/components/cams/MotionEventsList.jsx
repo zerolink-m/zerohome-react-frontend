@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import { describeDeviceError, isDeviceAccessDenied } from '../../utils/deviceAccess'
 import { listMotionEvents, deleteMotionEvent } from '../../api/motion'
 import MotionEventPhoto from './MotionEventPhoto'
 import { useToast } from '../../context/ToastContext'
@@ -43,8 +44,11 @@ export default function MotionEventsList({ camId, canDelete }) {
       setEvents(data.events)
       setTotal(data.total)
     } catch (err) {
-      toast.error(err.message || 'Ошибка загрузки событий')
-      setLoadError(err.message || 'Ошибка загрузки событий')
+      if (isDeviceAccessDenied(err)) {
+        setEvents([])
+        setTotal(0)
+      }
+      setLoadError(describeDeviceError(err, 'История движения не найдена или доступ к ней закрыт.'))
     } finally {
       setLoading(false)
     }
@@ -74,7 +78,7 @@ export default function MotionEventsList({ camId, canDelete }) {
     })
   }
 
-  if (gate.busy && (events.length === 0 || gate.visible)) {
+  if (gate.busy && (loadError || events.length === 0 || gate.visible)) {
     return <PageLoader gate={gate} compact onRetry={loadEvents} />
   }
 

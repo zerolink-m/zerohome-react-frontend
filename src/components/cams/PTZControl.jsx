@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { getPtz, setPtz } from '../../api/cams'
 import { ApiError, describeApiError } from '../../api/client'
 import { CODES } from '../../api/codes'
+import { describeDeviceError, isDeviceAccessDenied } from '../../utils/deviceAccess'
 import { useToast } from '../../context/ToastContext'
 import Button from '../Button'
 import { useIsMobile } from '../../hooks/useIsMobile'
@@ -10,6 +11,7 @@ import Spinner from '../Spinner'
 
 const STEP = 0.1
 const LOCK_MS = 3000
+const PTZ_DENIED = 'PTZ-управление недоступно для этой камеры или вашего аккаунта.'
 const clamp = (v) => Math.max(-1, Math.min(1, v))
 
 // onUnsupported — вызывается, когда камера не поддерживает PTZ (CODES.PTZ_NOT_CONFIGURED): компонент при этом ничего
@@ -19,6 +21,7 @@ export default function PTZControl({ camId, authToken, onUnsupported }) {
   const isMobile = useIsMobile()
   const [pos, setPos] = useState(null)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState(null)
   const [locked, setLocked] = useState(false)
   const [notConfigured, setNotConfigured] = useState(false)
   const lockTimer = useRef(null)
@@ -30,6 +33,7 @@ export default function PTZControl({ camId, authToken, onUnsupported }) {
   useEffect(() => {
     let cancelled = false
     setPos(null)
+    setLoadError(null)
     setNotConfigured(false)
     setLocked(false)
     async function load() {
@@ -41,7 +45,7 @@ export default function PTZControl({ camId, authToken, onUnsupported }) {
         if (e instanceof ApiError && e.code === CODES.PTZ_NOT_CONFIGURED) {
           if (!cancelled) setNotConfigured(true)
         } else if (!cancelled) {
-          toast.error(describeApiError(e))
+          setLoadError(describeDeviceError(e, PTZ_DENIED))
         }
       } finally {
         if (!cancelled) setLoading(false)
@@ -67,9 +71,19 @@ export default function PTZControl({ camId, authToken, onUnsupported }) {
     const commandWhenStarted = commandCount.current
     try {
       const p = await getPtz(camId, ptzOpts)
-      if (requestGeneration === generation.current && commandWhenStarted === commandCount.current) setPos(p)
+      if (requestGeneration !== generation.current || commandWhenStarted !== commandCount.current) return
+      setPos(p)
+      setLoadError(null)
     } catch (e) {
-      if (requestGeneration === generation.current) toast.error(describeApiError(e))
+      if (requestGeneration !== generation.current || commandWhenStarted !== commandCount.current) return
+      if (e instanceof ApiError && e.code === CODES.PTZ_NOT_CONFIGURED) {
+        setNotConfigured(true)
+      } else if (isDeviceAccessDenied(e) || !pos) {
+        setPos(null)
+        setLoadError(describeDeviceError(e, PTZ_DENIED))
+      } else {
+        toast.error(describeApiError(e))
+      }
     }
   }
 
@@ -99,6 +113,9 @@ export default function PTZControl({ camId, authToken, onUnsupported }) {
         toast.warning('Камера временно заблокирована другой PTZ-командой')
       } else if (e instanceof ApiError && e.code === CODES.PTZ_NOT_CONFIGURED) {
         setNotConfigured(true)
+      } else if (isDeviceAccessDenied(e)) {
+        setPos(null)
+        setLoadError(PTZ_DENIED)
       } else {
         toast.error(describeApiError(e))
       }
@@ -131,32 +148,33 @@ export default function PTZControl({ camId, authToken, onUnsupported }) {
       >
         PTZ-управление
       </div>
+      {loadError && <p role="alert" style={{ fontSize: 13, marginBottom: 8 }}>{loadError}</p>}
       <div style={{ display: 'grid', gridTemplateColumns: `repeat(3, ${isMobile ? 56 : 48}px)`, gap: 8, marginBottom: 16 }}>
         <div />
-        <Button small={!isMobile} disabled={locked} onClick={() => move({ tilt: STEP })}>
+        <Button small={!isMobile} disabled={locked || !pos} aria-label="Наклонить вверх" onClick={() => move({ tilt: STEP })}>
           ↑
         </Button>
         <div />
-        <Button small={!isMobile} disabled={locked} onClick={() => move({ pan: -STEP })}>
+        <Button small={!isMobile} disabled={locked || !pos} aria-label="Повернуть влево" onClick={() => move({ pan: -STEP })}>
           ←
         </Button>
-        <Button small={!isMobile} disabled={locked} onClick={refresh}>
+        <Button small={!isMobile} disabled={locked} aria-label="Обновить положение камеры" onClick={refresh}>
           ⟳
         </Button>
-        <Button small={!isMobile} disabled={locked} onClick={() => move({ pan: STEP })}>
+        <Button small={!isMobile} disabled={locked || !pos} aria-label="Повернуть вправо" onClick={() => move({ pan: STEP })}>
           →
         </Button>
         <div />
-        <Button small={!isMobile} disabled={locked} onClick={() => move({ tilt: -STEP })}>
+        <Button small={!isMobile} disabled={locked || !pos} aria-label="Наклонить вниз" onClick={() => move({ tilt: -STEP })}>
           ↓
         </Button>
         <div />
       </div>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-        <Button small={!isMobile} disabled={locked} onClick={() => move({ zoom: -STEP })}>
+        <Button small={!isMobile} disabled={locked || !pos} aria-label="Уменьшить масштаб" onClick={() => move({ zoom: -STEP })}>
           zoom −
         </Button>
-        <Button small={!isMobile} disabled={locked} onClick={() => move({ zoom: STEP })}>
+        <Button small={!isMobile} disabled={locked || !pos} aria-label="Увеличить масштаб" onClick={() => move({ zoom: STEP })}>
           zoom +
         </Button>
         {pos && (

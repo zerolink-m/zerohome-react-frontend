@@ -15,7 +15,7 @@ export default function CamCard({ cam }) {
   const name = cam.name || (cam.address && !isUfanet
     ? `${cam.address}${cam.port ? `:${cam.port}` : ''}${cam.path || ''}`
     : `Камера #${cam.id}`)
-  const [imageError, setImageError] = useState(false)
+  const [imageError, setImageError] = useState(null)
   const [imageSrc, setImageSrc] = useState(null)
   const [attempt, setAttempt] = useState(0)
   const linkRef = useRef(null)
@@ -25,7 +25,7 @@ export default function CamCard({ cam }) {
   useEffect(() => {
     const controller = new AbortController()
     let objectUrl = null
-    setImageError(false)
+    setImageError(null)
     setImageSrc(null)
 
     const fetchSnapshot = async () => {
@@ -34,7 +34,7 @@ export default function CamCard({ cam }) {
         const token = await getValidAccessToken()
         if (controller.signal.aborted) return
         if (!token) {
-          setImageError(true)
+          setImageError('Войдите в аккаунт, чтобы загрузить снимок')
           return
         }
 
@@ -47,7 +47,9 @@ export default function CamCard({ cam }) {
 
         if (controller.signal.aborted) return
         if (!response.ok) {
-          setImageError(true)
+          setImageError(response.status === 403 || response.status === 404
+            ? 'Снимок недоступен'
+            : 'Не удалось загрузить снимок')
           return
         }
 
@@ -56,7 +58,7 @@ export default function CamCard({ cam }) {
         objectUrl = URL.createObjectURL(blob)
         setImageSrc(objectUrl)
       } catch {
-        if (!controller.signal.aborted) setImageError(true)
+        if (!controller.signal.aborted) setImageError('Не удалось загрузить снимок')
       }
     }
 
@@ -85,7 +87,7 @@ export default function CamCard({ cam }) {
           <img
             src={imageSrc}
             alt={name}
-            onError={() => setImageError(true)}
+            onError={() => setImageError('Не удалось загрузить снимок')}
             style={{
               width: '100%',
               height: '100%',
@@ -95,7 +97,7 @@ export default function CamCard({ cam }) {
         ) : (
           imageError ? (
             <div className="camera-preview-error">
-              <span role="status"><span className="camera-status-dot" aria-hidden="true" />Не удалось загрузить снимок</span>
+              <span role="status"><span className="camera-status-dot" aria-hidden="true" />{imageError}</span>
               <Button
                 small
                 className="card-action camera-preview-retry"

@@ -116,8 +116,8 @@ export function optionalWriteBody(options) {
 }
 
 const actionErrorMessages = {
-  [CODES.INVITATION_ALREADY_EXISTS]: 'Этот адрес уже приглашён к устройству.',
-  [CODES.INVITATION_OWNER_FORBIDDEN]: 'Владелец уже имеет доступ к устройству.',
+  [CODES.INVITATION_ALREADY_EXISTS]: 'Приглашение уже существует или доступ уже выдан через соединение.',
+  [CODES.INVITATION_OWNER_FORBIDDEN]: 'Нельзя пригласить владельца: у него уже есть доступ.',
   [CODES.CONNECTION_DISABLED]: 'Включите соединение перед синхронизацией.',
   [CODES.IMPORTED_CAMERA_READ_ONLY]: 'Камера управляется через соединение. Её нельзя редактировать отдельно.',
   [CODES.IMPORTED_CAMERA_DELETE_VIA_CONNECTION]: 'Импортированную камеру можно удалить только вместе с соединением.',
