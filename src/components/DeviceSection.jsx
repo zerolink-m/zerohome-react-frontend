@@ -58,17 +58,17 @@ export default function DeviceSection({
   const contentId = useId()
   const [filter, setFilter] = useState({ offset: 0, limit: DEFAULT_LIMIT })
   const [revision, retry] = useState(0)
-  const catalogKey = JSON.stringify({ ...filter, offset: 0, limit: LIMIT_MAX })
+  const catalogKey = JSON.stringify({ ...filter, offset: 0, limit: LIMIT_MAX, catalog: true })
   const attemptKey = JSON.stringify([catalogKey, revision, refreshKey])
   const [failedCatalog, setFailedCatalog] = useState(null)
   const fallback = order.length > 0 && failedCatalog === attemptKey
   const full = order.length > 0 && !fallback
   const requestKey = full ? catalogKey : JSON.stringify(filter)
-  // Обычная выдача может сразу показать последнее превью, пока сервер отвечает.
-  const [initialSnap] = useState(() => loadListSnapshot(uid, type, { offset: 0, limit: DEFAULT_LIMIT }))
+  // И обычная страница, и полный список для сохранённого порядка обновляются после превью.
+  const [initialSnap] = useState(() => loadListSnapshot(uid, type, JSON.parse(requestKey)))
   const [data, setData] = useState(initialSnap || { items: [], total: 0 })
   const [dataUid, setDataUid] = useState(uid)
-  const [dataRequest, setDataRequest] = useState(initialSnap && !full ? requestKey : null)
+  const [dataRequest, setDataRequest] = useState(initialSnap ? requestKey : null)
   const [loading, setLoading] = useState(!initialSnap)
   const [loadError, setLoadError] = useState(null)
   const gate = useLoadGate(loading || dataRequest !== requestKey, loadError)
@@ -83,7 +83,7 @@ export default function DeviceSection({
     async function run() {
       // Результаты поиска не сохраняем: снимок только для обычных страниц списка.
       const query = JSON.parse(requestKey)
-      const snapshottable = !full && !query.search
+      const snapshottable = !query.search
       const snap = snapshottable ? loadListSnapshot(uid, type, query) : null
       if (snap) {
         setData(snap)
@@ -109,8 +109,8 @@ export default function DeviceSection({
       } catch (e) {
         if (!cancelled) {
           // Есть снимок — оставляем его и сообщаем тостом; нет данных — красный этап с «Повторить».
-          if (full) setFailedCatalog(attemptKey)
-          else if (snap) show('error', e.message)
+          if (snap) show('error', e.message)
+          else if (full) setFailedCatalog(attemptKey)
           else setLoadError(e.message)
         }
       } finally {

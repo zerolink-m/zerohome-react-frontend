@@ -268,6 +268,35 @@ test('ZeroCams API adapters use documented paths, auth and request envelopes', a
       assert.equal(canManageConnection(items[0], { uid: 8, role: 'admin' }), true)
     })
 
+    await t.test('dashboard previews preserve server order and never store device credentials', async () => {
+      const { clearSnapshots, clearDeviceListSnapshots, loadLayoutSnapshot, loadListSnapshot,
+        reorderFavoriteSnapshot, saveLayoutSnapshot, saveListSnapshot } = await api('snapshots')
+      const layout = { home: ['switches', 'cams'], cams: ['cam:7'], switches: [], connections: [] }
+      saveLayoutSnapshot(83, layout)
+      assert.deepEqual(loadLayoutSnapshot(83), layout)
+      assert.equal(loadLayoutSnapshot(84), null)
+      const items = [
+        { row: { id: 5, device_type: 'cams', device_id: 7 }, device: { id: 7, name: 'Cam', password: 'sample' } },
+        { row: { id: 6, device_type: 'switches', device_id: 8 }, device: { id: 8, name: 'Switch', control_metadata: { dp_code: 'switch', local_key: 'sample' } } },
+      ]
+      saveListSnapshot(83, 'favorites', null, { items, total: 2 })
+      reorderFavoriteSnapshot(83, [items[1].row, items[0].row])
+      const saved = loadListSnapshot(83, 'favorites').items
+      assert.deepEqual(saved.map(item => item.row.id), [6, 5])
+      assert.deepEqual(saved[0].device.control_metadata, { dp_code: 'switch' })
+      assert.equal(saved[1].device.password, undefined)
+      saveListSnapshot(83, 'cams', { catalog: true }, { items: [{ id: 7 }], total: 1 })
+      assert.equal(loadListSnapshot(83, 'cams', { limit: 255 }), null)
+      assert.equal(loadListSnapshot(83, 'cams', { catalog: true }).items[0].id, 7)
+      clearDeviceListSnapshots(83)
+      assert.equal(loadListSnapshot(83, 'favorites'), null)
+      assert.equal(loadListSnapshot(83, 'cams', { catalog: true }), null)
+      saveListSnapshot(83, 'favorites', null, { items, total: 2 })
+      clearSnapshots()
+      assert.equal(loadLayoutSnapshot(83), null)
+      assert.equal(loadListSnapshot(83, 'favorites'), null)
+    })
+
     await t.test('device access changes drop list snapshots only for the current user', async () => {
       const { clearDeviceListSnapshots, saveListSnapshot, loadListSnapshot, saveProfileSnapshot, loadProfileSnapshot } = await api('snapshots')
       const filter = { offset: 25, limit: 25 }

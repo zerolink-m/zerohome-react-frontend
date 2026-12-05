@@ -4,6 +4,7 @@ import { listCams } from '../api/cams'
 import { listSwitches } from '../api/switches'
 import { listConnections } from '../api/connections'
 import { getTileLayout } from '../api/tileLayout'
+import { loadLayoutSnapshot, saveLayoutSnapshot } from '../api/snapshots'
 import { describeApiError } from '../api/client'
 import { useAuth } from '../context/AuthContext'
 import { useFavorites, favoriteKey } from '../hooks/useFavorites'
@@ -40,7 +41,7 @@ export default function DashboardPage() {
 
 function Dashboard({ uid, refreshKey }) {
   const favorites = useFavorites(uid, refreshKey)
-  const [layout, setLayout] = useState(null)
+  const [layout, setLayout] = useState(() => loadLayoutSnapshot(uid))
   const [layoutError, setLayoutError] = useState(null)
   const [layoutRevision, reloadLayout] = useState(0)
   const [forceOpen, setForceOpen] = useState(null)
@@ -50,9 +51,17 @@ function Dashboard({ uid, refreshKey }) {
     if (uid == null) return
     let active = true
     getTileLayout().then(data => {
-      if (active) { setLayout(data); setLayoutError(null) }
+      if (!active) return
+      saveLayoutSnapshot(uid, data)
+      setLayout(data)
+      setLayoutError(null)
     }).catch(error => {
-      if (active && error?.httpStatus !== 404 && error?.httpStatus !== 405) setLayoutError(describeApiError(error))
+      if (!active) return
+      if (error?.httpStatus === 404 || error?.httpStatus === 405) {
+        saveLayoutSnapshot(uid, {})
+        setLayout(null)
+        setLayoutError(null)
+      } else setLayoutError(describeApiError(error))
     })
     return () => { active = false }
   }, [uid, layoutRevision, refreshKey])

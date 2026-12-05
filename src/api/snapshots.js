@@ -25,7 +25,7 @@ function ageOf(key) {
 // Ключи, которые вырезаются на любой глубине.
 const SENSITIVE_KEYS = new Set([
   'username', 'password', 'control_username', 'control_password',
-  'access_secret', 'local_key', 'bot_token', 'record_metadata', 'push_metadata',
+  'access_secret', 'local_key', 'bot_token', 'record_metadata', 'push_metadata', 'meta',
 ])
 // У control_metadata выключателя карточке нужны только имена каналов.
 const CONTROL_META_KEEP = ['dp_code', 'dp_codes']
@@ -52,6 +52,7 @@ export function sanitizeSnapshot(value) {
 }
 
 function keyFor(uid, type, filter) {
+  if (filter?.catalog) return `${PREFIX}${uid}:${type}:catalog`
   return `${PREFIX}${uid}:${type}:${filter?.offset || 0}:${filter?.limit ?? ''}`
 }
 
@@ -136,10 +137,34 @@ export function saveProfileSnapshot(uid, profile) {
   }
 }
 
+const LAYOUT_AREAS = ['home', 'cams', 'switches', 'connections']
+
+export function loadLayoutSnapshot(uid) {
+  if (uid == null) return null
+  try {
+    const value = JSON.parse(localStorage.getItem(`${PREFIX}${uid}:layout`))
+    if (!value || !LAYOUT_AREAS.every(area => Array.isArray(value[area]) && value[area].every(key => typeof key === 'string'))) return null
+    return value
+  } catch { return null }
+}
+
+export function saveLayoutSnapshot(uid, layout) {
+  if (uid == null || !layout) return
+  try { localStorage.setItem(`${PREFIX}${uid}:layout`, JSON.stringify(Object.fromEntries(LAYOUT_AREAS.map(area => [area, layout[area] ?? []])))) } catch { /* optional preview */ }
+}
+
+export function reorderFavoriteSnapshot(uid, favorites) {
+  const previous = loadListSnapshot(uid, 'favorites')
+  if (!previous) return
+  const devices = new Map(previous.items.map(({ row, device }) => [row.id, device]))
+  const items = favorites.filter(row => devices.has(row.id)).map(row => ({ row, device: devices.get(row.id) }))
+  saveListSnapshot(uid, 'favorites', null, { items, total: items.length })
+}
+
 export function clearDeviceListSnapshots(uid) {
   if (uid == null) return
   try {
-    const prefixes = ['cams', 'switches', 'connections'].map(type => `${PREFIX}${uid}:${type}:`)
+    const prefixes = ['cams', 'switches', 'connections', 'favorites'].map(type => `${PREFIX}${uid}:${type}:`)
     for (let i = localStorage.length - 1; i >= 0; i--) {
       const key = localStorage.key(i)
       if (key && prefixes.some(prefix => key.startsWith(prefix))) localStorage.removeItem(key)

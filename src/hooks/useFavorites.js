@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { addFavorite, listFavorites, removeFavorite } from '../api/favorites'
 import { getCamsBulk } from '../api/cams'
 import { getSwitchesBulk } from '../api/switches'
 import { describeApiError } from '../api/client'
+import { loadListSnapshot, saveListSnapshot } from '../api/snapshots'
 import { useToast } from '../context/ToastContext'
 
 export const favoriteKey = (type, id) => `${type}:${id}`
@@ -21,6 +22,7 @@ async function hydrateBatch(load, ids) {
 export function useFavorites(uid, refreshKey) {
   const toast = useToast()
   const [snapshot, setSnapshot] = useState(null)
+  const preview = useMemo(() => loadListSnapshot(uid, 'favorites')?.items ?? [], [uid, refreshKey])
   const [revision, retry] = useState(0)
   const [busy, setBusy] = useState(false)
   const writeInFlight = useRef(false)
@@ -47,9 +49,10 @@ export function useFavorites(uid, refreshKey) {
         }
         if (active) setSnapshot({ uid, refreshKey, rows, devices, error })
       } catch (error) {
-        if (active && error?.httpStatus !== 404 && error?.httpStatus !== 405) {
-          setSnapshot({ uid, refreshKey, rows: null, error: describeApiError(error) })
-        }
+        if (!active) return
+        const unsupported = error?.httpStatus === 404 || error?.httpStatus === 405
+        if (unsupported) saveListSnapshot(uid, 'favorites', null, { items: [], total: 0 })
+        setSnapshot({ uid, refreshKey, rows: null, unsupported, error: unsupported ? null : describeApiError(error) })
       }
     }
     load()
@@ -58,11 +61,18 @@ export function useFavorites(uid, refreshKey) {
 
   const current = snapshot?.uid === uid && snapshot?.refreshKey === refreshKey ? snapshot : null
   const rows = current?.rows
+  const visible = useMemo(() => {
+    if (!current?.rows) return current?.unsupported ? [] : preview
+    return current.rows.flatMap(row => {
+      const device = current.devices.get(resourceKey(row))
+      return device ? [{ row, device }] : []
+    })
+  }, [current, preview])
   const byKey = new Map(rows?.map(row => [resourceKey(row), row]))
-  const visible = rows?.flatMap(row => {
-    const device = current.devices.get(resourceKey(row))
-    return device ? [{ row, device }] : []
-  }) ?? []
+
+  useEffect(() => {
+    if (rows) saveListSnapshot(uid, 'favorites', null, { items: visible, total: visible.length })
+  }, [uid, rows, visible])
 
   async function mutate(action) {
     if (!rows || writeInFlight.current) return
@@ -103,5 +113,5 @@ export function useFavorites(uid, refreshKey) {
     })
   }
 
-  return { ready: Boolean(rows), busy, error: current?.error, visible, byKey, toggle, reload }
+  return { ready: Boolean(rows), busy: busy || !rows, error: current?.error, visible, byKey, toggle, reload }
 }

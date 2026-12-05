@@ -4,6 +4,7 @@ import { listCams } from '../api/cams'
 import { flattenSwitches, listSwitches } from '../api/switches'
 import { listConnections } from '../api/connections'
 import { listFavorites, saveFavoriteOrder } from '../api/favorites'
+import { reorderFavoriteSnapshot, saveLayoutSnapshot, saveListSnapshot } from '../api/snapshots'
 import { getTileLayout, putTileLayout } from '../api/tileLayout'
 import { describeApiError } from '../api/client'
 import { LIMIT_MAX } from '../api/pagination'
@@ -53,6 +54,10 @@ function Editor({ uid }) {
           getTileLayout(), listFavorites(), ...Object.values(CATALOGS).map(fetch => collectTiles(fetch, {}, LIMIT_MAX, () => active)),
         ])
         if (!active) return
+        saveLayoutSnapshot(uid, layout)
+        Object.keys(CATALOGS).forEach((type, i) => {
+          saveListSnapshot(uid, type, { catalog: true }, { items: lists[i], total: lists[i].length })
+        })
         const devices = Object.fromEntries(Object.keys(CATALOGS).map((type, i) => [type, (type === 'switches' ? flattenSwitches(lists[i]) : lists[i]).map(item => ({
           key: tileKey(type, item.id), label: item.name || `#${item.id}`, detail: `#${item.id}`,
         }))]))
@@ -99,6 +104,7 @@ function Editor({ uid }) {
     setSaveErrors([])
     const failures = []
     let completed = 0
+    let confirmedLayout = data.layout
     try {
       for (const key of dirty) {
         if (!mounted.current) return
@@ -106,6 +112,7 @@ function Editor({ uid }) {
           if (key === 'favorites') {
             const order = await saveFavoriteOrder(drafts[key])
             if (!mounted.current) return
+            reorderFavoriteSnapshot(uid, order)
             setData(previous => {
               const byId = new Map(previous.devices.favorites.map(item => [item.key, item]))
               const favorites = order.flatMap(row => byId.has(row.id) ? [byId.get(row.id)] : [])
@@ -114,6 +121,8 @@ function Editor({ uid }) {
           } else {
             const tiles = await putTileLayout(key, drafts[key])
             if (!mounted.current) return
+            confirmedLayout = { ...confirmedLayout, [key]: tiles }
+            saveLayoutSnapshot(uid, confirmedLayout)
             setData(previous => ({ ...previous, layout: { ...previous.layout, [key]: tiles } }))
           }
           setDrafts(previous => { const next = { ...previous }; delete next[key]; return next })
