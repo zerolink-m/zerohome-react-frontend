@@ -22,7 +22,7 @@ export default function FooterVersion() {
 
   return (
     <div style={T.footerVersion}>
-      ZeroHome API {apiVersionLabel}{host.enabled && host.active === 'main' ? ' · резервный хост' : ''}
+      ZeroHome API {apiVersionLabel}{host.onBackup ? ' · резервный хост' : ''}
       <br />
       Frontend {FRONTEND_VERSION}
     </div>

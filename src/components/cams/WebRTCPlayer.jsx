@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { webrtcWsUrl, getIceServers } from '../../api/streaming'
+import { getValidAccessToken } from '../../api/client'
+import { markServerFailed, selectServer } from '../../api/endpoints'
 import { createWebRTCSignaling, WEBRTC_CLOSE } from '../../api/webrtcSignaling'
 import { debugLog } from '../../utils/debugLog'
 import { createWebrtcTrace, shortSdp, describeCandidate, maskUrl } from '../../utils/webrtcDebug'
@@ -15,9 +17,12 @@ const WEBRTC_CONNECTION_TIMEOUT = 15000 // 15 секунд таймаут на �
 // установлено, ждём первый кадр), 4 — готово.
 const WEBRTC_STEPS = ['Запрос стрима', 'Сигналинг (offer/answer)', 'ICE-соединение', 'Получение видео', 'Готово']
 
-export default function WebRTCPlayer({ camId, authToken, onError, onPlaying }) {
+export default function WebRTCPlayer({ camId, authToken, onError, onPlaying, avoidServer }) {
   const videoRef = useRef(null)
   const pendingStreamRef = useRef(null)
+  const avoidServerRef = useRef(avoidServer)
+  avoidServerRef.current = avoidServer
+  const retryServerRef = useRef(null)
   const [status, setStatus] = useState('connecting')
   const [errorMessage, setErrorMessage] = useState('')
   const [stage, setStage] = useState(0)
@@ -58,6 +63,8 @@ export default function WebRTCPlayer({ camId, authToken, onError, onPlaying }) {
     let statsInterval = null
     let failed = false
     let signalingError = null
+    let receivedSignalingError = false
+    let wsOpened = false
 
     // Отладочная трасса таймингов (no-op, если WEBRTC_DEBUG выключен)
     const trace = createWebrtcTrace(`cam=${camId}`)
@@ -136,16 +143,17 @@ export default function WebRTCPlayer({ camId, authToken, onError, onPlaying }) {
       }
     }
 
-    const fail = (message, wsCloseCode) => {
+    const fail = (message, { wsCloseCode, retryServer } = {}) => {
       if (cancelled || failed) return
       failed = true
+      if (retryServer) retryServerRef.current = { camId, authToken, address: retryServer }
       debugLog('webrtc', 'fail:', message)
       trace.log('ОШИБКА (fail)', { этап: stageRef.current, причина: message, attempt })
       setFailedStage(stageRef.current)
       setStatus('error')
       setErrorMessage(message)
       cleanup()
-      if (onError) onError(message, { wsCloseCode })
+      if (onError) onError(message, retryServer ? { retryServer } : { wsCloseCode })
     }
 
     const cleanup = () => {
@@ -155,6 +163,8 @@ export default function WebRTCPlayer({ camId, authToken, onError, onPlaying }) {
       trace.end()
       if (traceRef.current === trace) traceRef.current = null
       cancelled = true
+      pendingStreamRef.current = null
+      if (videoEl) videoEl.srcObject = null
       if (connectionTimeout) {
         clearTimeout(connectionTimeout)
         connectionTimeout = null
@@ -175,16 +185,29 @@ export default function WebRTCPlayer({ camId, authToken, onError, onPlaying }) {
 
     async function start() {
       try {
-        const wsUrl = webrtcWsUrl(camId, authToken)
+        const retryServer = retryServerRef.current
+        retryServerRef.current = null
+        const avoid = retryServer?.camId === camId && retryServer.authToken === authToken
+          ? retryServer.address : avoidServerRef.current
+        const selected = (avoid ? selectServer('websocket', { exclude: new Set([avoid]) }) : null)
+          ?? selectServer('websocket')
+        if (!selected) {
+          fail('Нет доступного сервера WebRTC')
+          return
+        }
+        const token = authToken || await getValidAccessToken()
+        if (cancelled) return
+        const wsUrl = webrtcWsUrl(camId, token, selected.address)
+        const httpBase = selected.supported.includes('http') ? selected.address : undefined
         trace.log('запрос ICE-серверов: старт')
         const tIce = performance.now()
-        const iceServers = await getIceServers(authToken)
+        const iceServers = await getIceServers(token, httpBase)
+        if (cancelled) return
         trace.log('запрос ICE-серверов: готово', {
           мс: Math.round(performance.now() - tIce),
           серверов: iceServers?.length,
           urls: (iceServers || []).map((x) => x.urls),
         })
-        if (cancelled) return
 
         debugLog('webrtc', 'starting', { wsUrl: maskUrl(wsUrl), iceServerCount: iceServers.length })
 
@@ -288,7 +311,7 @@ export default function WebRTCPlayer({ camId, authToken, onError, onPlaying }) {
               state: pc.connectionState,
               timeout: WEBRTC_CONNECTION_TIMEOUT
             })
-            fail('Превышено время ожидания WebRTC соединения')
+            fail('Превышено время ожидания WebRTC соединения', !wsOpened ? { retryServer: selected.address } : undefined)
           }
         }, WEBRTC_CONNECTION_TIMEOUT)
 
@@ -314,6 +337,7 @@ export default function WebRTCPlayer({ camId, authToken, onError, onPlaying }) {
         ws.onopen = () => {
           if (cancelled) return
           debugLog('webrtc', 'websocket connected')
+          wsOpened = true
           tWsOpen = performance.now()
           trace.log('ws.onopen')
           bump(1)
@@ -345,16 +369,19 @@ export default function WebRTCPlayer({ camId, authToken, onError, onPlaying }) {
                 let t = performance.now()
                 trace.log('setRemoteDescription(offer): старт')
                 await pc.setRemoteDescription({ type: 'offer', sdp: msg.sdp })
+                if (cancelled) return
                 trace.log('setRemoteDescription(offer): готово', { мс: Math.round(performance.now() - t) })
                 debugLog('webrtc', 'remote description (offer) set successfully')
 
                 t = performance.now()
                 trace.log('createAnswer: старт')
                 const answer = await pc.createAnswer()
+                if (cancelled) return
                 trace.log('createAnswer: готово', { мс: Math.round(performance.now() - t) })
                 t = performance.now()
                 trace.log('setLocalDescription(answer): старт')
                 await pc.setLocalDescription(answer)
+                if (cancelled) return
                 trace.log('setLocalDescription(answer): готово', { мс: Math.round(performance.now() - t) })
                 debugLog('webrtc', 'sending answer to server')
                 bump(2)
@@ -373,6 +400,7 @@ export default function WebRTCPlayer({ camId, authToken, onError, onPlaying }) {
             } else if (msg.type === 'error') {
               debugLog('webrtc', 'server error received', { message: msg.message })
               // Ошибка ICE может быть нефатальной. При закрытии используем код и сообщение сервера.
+              receivedSignalingError = true
               signalingError = msg.message
             }
           } catch (e) {
@@ -403,11 +431,18 @@ export default function WebRTCPlayer({ camId, authToken, onError, onPlaying }) {
           debugLog('webrtc', 'websocket closed', { code: event.code })
           if (event.code === WEBRTC_CLOSE.RESTARTED || event.code === WEBRTC_CLOSE.UNAVAILABLE) {
             const fallback = event.code === WEBRTC_CLOSE.RESTARTED ? 'Источник WebRTC перезапущен' : 'Источник WebRTC недоступен'
-            fail(signalingError || fallback, event.code)
+            fail(signalingError || fallback, { wsCloseCode: event.code })
           } else if (event.code === WEBRTC_CLOSE.POLICY) {
             fail('Ошибка авторизации или WebRTC отключен')
-          } else if (!(trackReceived && connectionEstablished)) {
-            fail(signalingError || 'Соединение закрыто')
+          } else {
+            const abnormalClose = event.code === 1006 && !event.wasClean && !receivedSignalingError
+            // Browsers hide rejected upgrade statuses, including auth denials. Before open,
+            // only avoid this host for the next local attempt instead of cooling it globally.
+            if (abnormalClose && wsOpened) markServerFailed(selected.address, 'websocket')
+            if (!(trackReceived && connectionEstablished)) {
+              fail(signalingError || 'Соединение закрыто', abnormalClose && !wsOpened
+                ? { retryServer: selected.address } : undefined)
+            }
           }
         }
 

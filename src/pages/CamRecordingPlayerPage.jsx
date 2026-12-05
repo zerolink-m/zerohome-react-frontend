@@ -68,7 +68,7 @@ export default function CamRecordingPlayerPage({ camId, recordingId, canShare, o
         ) : recording ? (
           <>
             {recording.format === 'mp4'
-              ? <RecordingVideo src={recordingFileUrl(camId, recording.id)} />
+              ? <RecordingVideo key={JSON.stringify([camId, recording.id])} getSrc={base => recordingFileUrl(camId, recording.id, base)} />
               : <div>API отдаёт файлы только для записей MP4.</div>}
             <div style={{ fontSize: 12, color: colors.white[4], marginTop: 12 }}>
               {formatUnixTs(recording.started_at)} · {recording.format} · {formatBytes(recording.size_bytes)}

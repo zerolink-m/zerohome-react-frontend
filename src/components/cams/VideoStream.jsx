@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { streamUrl, streamAuthHeaders } from '../../api/cams'
+import { chooseMediaServer, markServerFailed } from '../../api/endpoints'
 import { colors } from '../../styles/tokens'
 import { debugLog, bytesToHex, bytesToAscii } from '../../utils/debugLog'
 import {
@@ -186,6 +187,7 @@ export default function VideoStream({ camId, authToken, children }) {
 
   useEffect(() => {
     if (!camId) return
+    const base = chooseMediaServer()
     const video = videoRef.current
     let cancelled = false
     let markedPlaying = false
@@ -222,6 +224,10 @@ export default function VideoStream({ camId, authToken, children }) {
       cancelled = true
       controller.abort()
       if (reader) reader.cancel().catch(() => {})
+    }
+
+    function markTransportFailure(error) {
+      if (!cancelled && error?.name !== 'AbortError') markServerFailed(base, 'http')
     }
 
     function maybeMarkPlaying() {
@@ -321,9 +327,11 @@ export default function VideoStream({ camId, authToken, children }) {
           chunk = await reader.read()
         } catch (e) {
           debugLog('stream', 'ошибка чтения потока', e)
+          markTransportFailure(e)
           fail('Соединение с потоком прервано')
           return
         }
+        if (cancelled) return
         if (chunk.done) {
           debugLog('stream', 'поток завершён (done)')
           fail('Соединение с потоком прервано')
@@ -486,6 +494,7 @@ export default function VideoStream({ camId, authToken, children }) {
         })
       }
 
+      if (cancelled) return
       if (!isCodecSupported) {
         debugLog('webcodecs', 'codec not supported, trying anyway', { codec: codecString })
       }
@@ -595,9 +604,11 @@ export default function VideoStream({ camId, authToken, children }) {
           chunk = await reader.read()
         } catch (e) {
           debugLog('stream', 'ошибка чтения потока', e)
+          markTransportFailure(e)
           fail('Соединение с потоком прервано')
           return
         }
+        if (cancelled) return
         if (chunk.done) {
           debugLog('stream', 'поток завершён (done)')
           fail('Соединение с потоком прервано')
@@ -610,15 +621,17 @@ export default function VideoStream({ camId, authToken, children }) {
     // ---------- общий старт ----------
 
     async function start() {
-      debugLog('stream', 'старт', { camId, url: streamUrl(camId) })
+      const url = streamUrl(camId, undefined, base)
+      debugLog('stream', 'старт', { camId, url })
 
+      const headers = authToken ? { Authorization: `Bearer ${authToken}` } : streamAuthHeaders()
       let res
       try {
-        const headers = authToken ? { Authorization: `Bearer ${authToken}` } : streamAuthHeaders()
-        res = await fetch(streamUrl(camId), { headers, signal: controller.signal })
+        res = await fetch(url, { headers, signal: controller.signal })
       } catch (e) {
         debugLog('stream', 'fetch завершился с ошибкой', e)
-        if (!cancelled) fail('Не удалось подключиться к потоку')
+        markTransportFailure(e)
+        fail('Не удалось подключиться к потоку')
         return
       }
       if (cancelled) return
@@ -628,7 +641,12 @@ export default function VideoStream({ camId, authToken, children }) {
 
       if (!res.ok || !contentType.startsWith('video/') || !res.body) {
         const json = await res.json().catch(() => null)
-        if (!cancelled) fail(json?.error?.error || json?.code_detail || 'Не удалось запустить видеопоток')
+        if (cancelled) return
+        // An API error envelope can report a camera-side gateway error.
+        if ([502, 503, 504].includes(res.status) && !(json && typeof json === 'object' && 'code' in json)) {
+          markTransportFailure()
+        }
+        fail(json?.error?.error || json?.code_detail || 'Не удалось запустить видеопоток')
         return
       }
 
@@ -647,9 +665,11 @@ export default function VideoStream({ camId, authToken, children }) {
           chunk = await reader.read()
         } catch (e) {
           debugLog('stream', 'ошибка чтения потока (init)', e)
+          markTransportFailure(e)
           fail('Соединение с потоком прервано')
           return
         }
+        if (cancelled) return
         if (chunk.done) {
           debugLog('stream', 'поток завершён до получения moov')
           fail('Поток завершился раньше инициализации')
@@ -744,6 +764,7 @@ export default function VideoStream({ camId, authToken, children }) {
           })
         }
 
+        if (cancelled) return
         if (codecSupported) {
           debugLog('stream', 'выбран путь воспроизведения', { playbackMode: 'webcodecs' })
           setPlaybackMode('webcodecs')
@@ -821,7 +842,7 @@ export default function VideoStream({ camId, authToken, children }) {
     video.addEventListener('error', handleVideoError)
     video.addEventListener('timeupdate', catchUpToLiveEdge)
 
-    start()
+    start().catch(() => fail('Не удалось воспроизвести поток'))
 
     return () => {
       video.removeEventListener('playing', maybeMarkPlaying)

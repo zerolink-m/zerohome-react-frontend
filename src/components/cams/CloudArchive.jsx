@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { hlsArchivePlaylistUrl } from '../../api/streaming'
+import { chooseMediaServer, markServerFailed } from '../../api/endpoints'
+import { isHlsTransportFailure } from './HLSPlayer'
 import { getValidAccessToken } from '../../api/client'
 import { formatUnixTs, localInputToUnixTs, unixTsToLocalInput } from '../../utils/format'
 import { colors } from '../../styles/tokens'
@@ -59,6 +61,7 @@ function CloudArchivePlayer({ camId, start, duration }) {
     }
 
     function onReady() {
+      if (stopped) return
       ready = true
       clearTimeout(timeout)
       setLoading(false)
@@ -84,17 +87,20 @@ function CloudArchivePlayer({ camId, start, duration }) {
           fail('Войдите в аккаунт, чтобы открыть облачный архив.')
           return
         }
-        // The API rewrites all playlist resource URLs with this same range and session token.
-        const url = hlsArchivePlaylistUrl(camId, { start, duration })
+        // Relative playlist resources inherit this endpoint; external URIs are left as supplied.
+        const base = chooseMediaServer()
+        const url = hlsArchivePlaylistUrl(camId, { start, duration }, base)
         if (Hls?.isSupported()) {
           hls = new Hls({ lowLatencyMode: false, startPosition: 0 })
           hls.on(Hls.Events.ERROR, (_, data) => {
+            if (stopped) return
             if (data.fatal || (!ready && data.details === Hls.ErrorDetails.LEVEL_EMPTY_ERROR)) {
+              if (isHlsTransportFailure(Hls, data, url, base)) markServerFailed(base, 'http')
               fail(archiveErrorMessage(Hls, data))
             }
           })
           hls.loadSource(url)
-          hls.attachMedia(video)
+          if (!stopped) hls.attachMedia(video)
         } else {
           video.src = url
         }
@@ -200,7 +206,7 @@ export default function CloudArchive({ camId }) {
             }}>Закрыть запись</Button>}
           </div>
         </form>
-        {selection && <CloudArchivePlayer key={attempt} camId={camId} {...selection} />}
+        {selection && <CloudArchivePlayer key={`${camId}-${attempt}`} camId={camId} {...selection} />}
       </div>
     </DashCard>
   )

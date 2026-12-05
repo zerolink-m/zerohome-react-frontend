@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { streamUrl, streamAuthHeaders } from '../../api/cams'
+import { chooseMediaServer, markServerFailed } from '../../api/endpoints'
 import { debugLog, bytesToHex, bytesToAscii } from '../../utils/debugLog'
 import VideoControls from './VideoControls'
 import StreamStages from './StreamStages'
@@ -63,6 +64,7 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
 
   useEffect(() => {
     if (!camId) return
+    const base = chooseMediaServer()
     const video = videoRef.current
     let cancelled = false
     let markedPlaying = false
@@ -111,6 +113,10 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
       } finally {
         clearTimeout(idleTimer)
       }
+    }
+
+    function markTransportFailure(error) {
+      if (!cancelled && error?.name !== 'AbortError') markServerFailed(base, 'http')
     }
 
     function maybeMarkPlaying() {
@@ -217,6 +223,7 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
           chunk = await withIdleTimeout(() => reader.read())
         } catch (e) {
           debugLog('stream', 'read error', e)
+          markTransportFailure(e)
           fail('Соединение с потоком прервано')
           return
         }
@@ -408,6 +415,7 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
           chunk = await withIdleTimeout(() => reader.read())
         } catch (e) {
           debugLog('stream', 'read error', e)
+          markTransportFailure(e)
           fail('Соединение с потоком прервано')
           return
         }
@@ -424,15 +432,17 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
     // ---------- Main start ----------
 
     async function start() {
+      const url = streamUrl(camId, undefined, base)
       debugLog('stream', 'starting fmp4', { camId })
 
+      const headers = authToken ? { Authorization: `Bearer ${authToken}` } : streamAuthHeaders()
       let res
       try {
-        const headers = authToken ? { Authorization: `Bearer ${authToken}` } : streamAuthHeaders()
-        res = await withIdleTimeout(() => fetch(streamUrl(camId), { headers, signal: controller.signal }), 'Сервер не ответил на запрос потока вовремя')
+        res = await withIdleTimeout(() => fetch(url, { headers, signal: controller.signal }), 'Сервер не ответил на запрос потока вовремя')
       } catch (e) {
         debugLog('stream', 'fetch error', e)
-        if (!cancelled) fail('Не удалось подключиться к потоку')
+        markTransportFailure(e)
+        fail('Не удалось подключиться к потоку')
         return
       }
       if (cancelled) return
@@ -443,8 +453,13 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
 
       if (!res.ok || !contentType.startsWith('video/')) {
         const json = await withIdleTimeout(() => res.json()).catch(() => null)
+        if (cancelled) return
+        // An API error envelope can report a camera-side gateway error.
+        if ([502, 503, 504].includes(res.status) && !(json && typeof json === 'object' && 'code' in json)) {
+          markTransportFailure()
+        }
         const error = typeof json?.error === 'string' ? json.error : json?.error?.error
-        if (!cancelled) fail(typeof error === 'string' && error.trim() ? error : json?.code_detail, json?.code)
+        fail(typeof error === 'string' && error.trim() ? error : json?.code_detail, json?.code)
         return
       }
 
@@ -464,6 +479,7 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
           chunk = await withIdleTimeout(() => reader.read())
         } catch (e) {
           debugLog('stream', 'init read error', e)
+          markTransportFailure(e)
           fail('Соединение с потоком прервано')
           return
         }

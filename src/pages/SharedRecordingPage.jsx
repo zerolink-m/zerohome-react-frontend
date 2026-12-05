@@ -23,7 +23,7 @@ export default function SharedRecordingPage() {
     <div style={centerStyle}>
       <div style={{ width: '100%', maxWidth: 900, color: '#fff' }}>
         <h2 style={{ fontSize: 16, marginBottom: 16, wordBreak: 'break-all', color: '#fff' }}>{filename ?? recordingId}</h2>
-        <RecordingVideo key={JSON.stringify([camId, recordingId, token])} src={recordingFileUrlWithToken(camId, recordingId, token)} errorMessage="Не удалось воспроизвести запись. Проверьте подключение и срок действия ссылки." />
+        <RecordingVideo key={JSON.stringify([camId, recordingId, token])} getSrc={base => recordingFileUrlWithToken(camId, recordingId, token, base)} errorMessage="Не удалось воспроизвести запись. Проверьте подключение и срок действия ссылки." />
       </div>
     </div>
   )

@@ -1,13 +1,13 @@
 import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
+import { parseServers } from './src/utils/serverPool.js'
 
-// WEBRTC_DEBUG (без префикса VITE_) пробрасываем в клиент через define.
-// loadEnv с префиксом 'WEBRTC_' читает только эти переменные — остальное в бандл не попадает.
 export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, process.cwd(), 'WEBRTC_')
+  const env = loadEnv(mode, process.cwd(), ['WEBRTC_', 'SERVERS'])
   return {
     define: {
       __WEBRTC_DEBUG__: JSON.stringify(env.WEBRTC_DEBUG || ''),
+      __SERVERS__: JSON.stringify(parseServers(env.SERVERS)),
     },
     plugins: [react()],
     server: {

@@ -3,6 +3,7 @@ import { getSupportedStreams, getSupportedStreamsRetryDelay } from '../../api/st
 import { getCam } from '../../api/cams'
 import { getAccessToken, subscribe as subscribeToAuth } from '../../api/authStore'
 import { CODES } from '../../api/codes'
+import { selectServer } from '../../api/endpoints'
 import { WEBRTC_CLOSE } from '../../api/webrtcSignaling'
 import { checkWebRTCAvailability, subscribeToWebRTCChanges } from '../../api/webrtcCheck'
 import { checkBrowserSupport, selectBestFormat, getFormatDescription } from '../../utils/streamFormats'
@@ -56,6 +57,7 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
   // The multiview passes the session token explicitly; a public share passes its own token.
   const accountToken = !authToken || authToken === sessionToken ? sessionToken : null
   const accessCheckRef = useRef(null)
+  const avoidWebsocketRef = useRef(null)
   const [accessStatus, setAccessStatus] = useState(null)
   const accessDenied = accessStatus === 'denied'
   const [status, setStatus] = useState('loading')
@@ -74,7 +76,6 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
   const [forceChoice, setForceChoice] = useState(false)
   const cycleRef = useRef(0) // сколько полных кругов по форматам без успеха
   const manualFormatRef = useRef(null) // формат, выбранный пользователем вручную
-  const webrtcOkRef = useRef(true)
   const formatsRef = useRef([])
   const currentFormatRef = useRef(null)
   const preferredRef = useRef(preferredStreamFormat)
@@ -86,6 +87,7 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
     setAccessStatus(null)
     return () => {
       accessCheckRef.current = null
+      avoidWebsocketRef.current = null
       clearTimeout(retryTimerRef.current)
       retryTimerRef.current = null
     }
@@ -142,9 +144,8 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
         setSupportedFormats(formats)
 
         // Проверяем доступность WebRTC через специальный endpoint
-        const webrtcServerAvailable = await checkWebRTCAvailability()
+        const webrtcServerAvailable = checkWebRTCAvailability()
         if (cancelled) return
-        webrtcOkRef.current = webrtcServerAvailable
         debugLog('stream', 'webrtc server availability check', { available: webrtcServerAvailable })
 
         // Автоматический выбор оптимального формата
@@ -190,71 +191,43 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
   useEffect(() => {
     if (accessDenied) return
     const unsubscribe = subscribeToWebRTCChanges((available) => {
-      debugLog('stream', 'webrtc availability changed', { available })
-      webrtcOkRef.current = available
-      if (forcedRef.current || accessCheckRef.current) return
-
-      // Если изменилась доступность WebRTC, пересматриваем выбор формата
-      const browserSupport = checkBrowserSupport()
-      const effectiveSupport = {
-        ...browserSupport,
-        webrtc: browserSupport.webrtc && available
-      }
-
-      debugLog('stream', 'recalculating format due to webrtc change', { effectiveSupport })
-
-      // Если текущий формат - WebRTC и он стал недоступен
-      if (selectedFormat?.format === 'webrtc' && !available) {
-        debugLog('stream', 'webrtc became unavailable, switching format')
-        // Пересчитываем лучший формат
-        const best = selectBestFormat(supportedFormats.filter(f => effectiveSupport[f.format]), effectiveSupport, manualFormatRef.current || preferredStreamFormat)
-        clearTimeout(retryTimerRef.current)
-        retryTimerRef.current = null
-        setReconnectMsg('')
-        setSelectedFormat(best)
-        setIsPlaying(false)
-      }
-      // Если WebRTC стал доступен и это предпочитаемый формат
-      else if (effectiveSupport.webrtc && (!selectedFormat || (manualFormatRef.current || preferredStreamFormat) === 'webrtc') && selectedFormat?.format !== 'webrtc') {
-        debugLog('stream', 'webrtc became available, switching to preferred format')
-        const webrtcFormat = supportedFormats.find(f => f.format === 'webrtc' && f.enabled)
-        if (webrtcFormat) {
-          clearTimeout(retryTimerRef.current)
-          retryTimerRef.current = null
-          setReconnectMsg('')
-          setSelectedFormat(webrtcFormat)
-          setIsPlaying(false)
-        }
-      }
+      // Don't move an active player because a different connection went down or recovered.
+      if (!available || selectedFormat || forcedRef.current || accessCheckRef.current) return
+      if (!checkBrowserSupport().webrtc) return
+      const format = supportedFormats.find(item => item.format === 'webrtc' && item.enabled)
+      if (format) setSelectedFormat(format)
     })
 
     return unsubscribe
-  }, [selectedFormat, supportedFormats, preferredStreamFormat, accessDenied])
+  }, [selectedFormat, supportedFormats, accessDenied])
 
   // Порядок попыток: выбранное вручную / предпочитаемое → WebRTC (если доступен) → HLS → fMP4.
   // Попытки циклические: после последнего формата снова идём с начала, не останавливаясь.
   const buildOrder = useCallback(() => {
     const support = checkBrowserSupport()
-    support.webrtc = support.webrtc && webrtcOkRef.current
+    support.webrtc = support.webrtc && checkWebRTCAvailability()
     const first = manualFormatRef.current || preferredRef.current
     const priority = [first, ...['webrtc', 'hls', 'fmp4'].filter(f => f !== first)]
     return priority.filter(f => support[f] && formatsRef.current.some(s => s.enabled && s.format === f))
   }, [])
 
-  const retryAfterFailure = useCallback((message, { code, wsCloseCode } = {}) => {
+  const retryAfterFailure = useCallback((message, { code, wsCloseCode, retryServer } = {}) => {
     if (retryTimerRef.current) return // повторная попытка уже запланирована
     const current = currentFormatRef.current
+    const alternateWebsocket = current === 'webrtc' && retryServer && !avoidWebsocketRef.current &&
+      selectServer('websocket', { exclude: new Set([retryServer]), advance: false })
+    if (current === 'webrtc') avoidWebsocketRef.current = alternateWebsocket ? retryServer : null
     debugLog('stream', 'format failed', { format: current, message })
     webrtcLog('ошибка формата, автопереподключение', { format: current, причина: message })
 
-    if (current === 'webrtc' && [WEBRTC_CLOSE.RESTARTED, WEBRTC_CLOSE.UNAVAILABLE].includes(wsCloseCode)) {
+    if (current === 'webrtc' && (alternateWebsocket || [WEBRTC_CLOSE.RESTARTED, WEBRTC_CLOSE.UNAVAILABLE].includes(wsCloseCode))) {
       setIsPlaying(false)
       setReconnectMsg(message)
       cycleRef.current += 1
       retryTimerRef.current = setTimeout(() => {
         retryTimerRef.current = null
         setAttempt(a => a + 1)
-      }, (wsCloseCode === WEBRTC_CLOSE.RESTARTED ? 500 : 2000) * Math.min(cycleRef.current, 5))
+      }, (alternateWebsocket || wsCloseCode === WEBRTC_CLOSE.RESTARTED ? 500 : 2000) * Math.min(cycleRef.current, 5))
       return
     }
 
@@ -417,6 +390,7 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
           {debugLog('stream', 'rendering WebRTCPlayer component')}
           <WebRTCPlayer
             key={`webrtc-${camId}-${attempt}`}
+            avoidServer={avoidWebsocketRef.current}
             camId={camId}
             authToken={authToken}
             onError={handleError}

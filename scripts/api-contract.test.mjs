@@ -111,8 +111,13 @@ const media = [
 
 const checked = []
 test('ZeroCams API adapters use documented paths, auth and request envelopes', async t => {
-  process.env.VITE_API_BASE_URL = 'https://main.example.test/v1'
-  process.env.VITE_WS_BASE_URL = 'wss://stream.example.test/v1'
+  const previousServers = process.env.SERVERS
+  process.env.SERVERS = JSON.stringify({ strategy: 'round-robin', servers: [
+    { address: 'https://stream.example.test/v1', supported: ['http', 'websocket'] },
+    { address: 'https://main.example.test/v1', supported: ['http'], priority: 10 },
+    { address: '/v1', supported: ['http', 'websocket'], priority: 20 },
+  ] })
+  globalThis.location = new URL('https://front.example.test/account')
   const storage = new Map()
   globalThis.window = { navigator, matchMedia: () => ({ matches: false }), addEventListener() {} }
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
@@ -383,6 +388,51 @@ test('ZeroCams API adapters use documented paths, auth and request envelopes', a
       assert.deepEqual(splitBulkResult([{ id: 1 }]), { succeeded: [{ id: 1 }], failed: [] })
     })
 
+    await t.test('server failover retries safe reads, not writes or pinned requests', async () => {
+      const { request } = await api('client')
+      const pool = await api('endpoints')
+      const primary = 'https://stream.example.test/v1'
+      const backup = 'https://main.example.test/v1'
+      calls = []
+      reply = ({ url }) => url.hostname.startsWith('stream.') ? new Response('proxy unavailable', { status: 503 }) : json({ ok: true })
+      assert.deepEqual(await request('/version'), { ok: true })
+      assert.deepEqual(calls.map(call => call.url.hostname), ['stream.example.test', 'main.example.test'])
+      assert.equal(pool.getHostState().onBackup, true)
+      assert.equal(pool.hasAvailableServer('websocket'), true)
+      pool.markServerRecovered(primary, 'http')
+      calls = []
+      await assert.rejects(request('/switches/7/open', { method: 'POST' }), { httpStatus: 503 })
+      assert.deepEqual(calls.map(call => call.url.hostname), ['stream.example.test'])
+      calls = []
+      await assert.rejects(request('/version', { base: primary }), { httpStatus: 503 })
+      assert.deepEqual(calls.map(call => call.url.hostname), ['stream.example.test'])
+      calls = []
+      await assert.rejects(request('/version', { base: 'https://outside.example.test/v1' }))
+      assert.equal(calls.length, 0)
+      pool.markServerRecovered(primary, 'http')
+      calls = []
+      reply = () => json(null, '215', 404)
+      await assert.rejects(request('/cams/7'), { code: '215', httpStatus: 404 })
+      assert.equal(calls.length, 1)
+      assert.equal(pool.getHostState().onBackup, false)
+      const streaming = await api('streaming')
+      assert.ok(streaming.hlsPlaylistUrl(7, session, backup).startsWith(`${backup}/`))
+      assert.ok(streaming.webrtcWsUrl(7, publicToken, primary).startsWith('wss://stream.example.test/v1/'))
+      calls = []
+      reply = () => json({ ice: { ice_servers: [{ urls: 'stun:mock.example.test' }] } })
+      await streaming.getIceServers(publicToken, backup)
+      assert.equal(calls[0].url.hostname, 'main.example.test')
+      assert.equal(calls[0].headers.get('Authorization'), `Bearer ${publicToken}`)
+      pool.markServerFailed(primary, 'http')
+      pool.markServerFailed(backup, 'http')
+      pool.markServerFailed(primary, 'websocket')
+      calls = []
+      reply = () => json({ ok: true })
+      assert.deepEqual(await request('/version'), { ok: true })
+      assert.equal(calls[0].url.href, 'https://front.example.test/v1/version')
+      assert.ok(streaming.webrtcWsUrl(7, publicToken).startsWith('wss://front.example.test/v1/'))
+    })
+
     const file = process.env.ZEROCAMS_OPENAPI_FILE
     if (file) await t.test('every operation in the supplied OpenAPI has a tested adapter', async () => {
       const spec = JSON.parse(await readFile(file, 'utf8'))
@@ -408,7 +458,10 @@ test('ZeroCams API adapters use documented paths, auth and request envelopes', a
     globalThis.fetch = originalFetch
     delete globalThis.localStorage
     delete globalThis.window
+    delete globalThis.location
     await server.close()
+    if (previousServers === undefined) delete process.env.SERVERS
+    else process.env.SERVERS = previousServers
   }
 })
 

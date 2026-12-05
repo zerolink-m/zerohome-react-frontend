@@ -5,7 +5,8 @@ import Spinner from '../Spinner'
 import Button from '../Button'
 import Pill from '../Pill'
 import { isUfanetCamera } from '../../api/cams'
-import { getBaseUrl, getValidAccessToken } from '../../api/client'
+import { getValidAccessToken } from '../../api/client'
+import { chooseMediaServer } from '../../api/endpoints'
 import { timedFetch } from '../../utils/timingsLog'
 import { getState } from '../../api/authStore'
 import { sanitizeSnapshot } from '../../api/snapshots'
@@ -38,7 +39,7 @@ export default function CamCard({ cam }) {
           return
         }
 
-        const response = await timedFetch(`${getBaseUrl()}/cams/${cam.id}/snapshot`, {
+        const response = await timedFetch(`${chooseMediaServer()}/cams/${cam.id}/snapshot`, {
           signal: controller.signal,
           headers: {
             'Authorization': `Bearer ${token}`,

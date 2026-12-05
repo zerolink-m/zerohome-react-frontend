@@ -45,8 +45,8 @@ export function setPtz(id, body, { shareToken, ...options } = {}) {
   return request(`/cams/${id}/ptz`, { method: 'POST', body: wrapBody('ptz', body, Object.keys(options).length ? options : undefined) }).then(data => data.ptz)
 }
 
-export function streamUrl(id, token) {
-  return mediaUrl(`/cams/${id}/stream`, token)
+export function streamUrl(id, token, base) {
+  return mediaUrl(`/cams/${id}/stream`, token, undefined, base)
 }
 
 export function streamAuthHeaders() {
@@ -68,18 +68,18 @@ export function getRecording(id, recordingId) {
 }
 
 // Native media elements cannot send Authorization headers; these endpoints accept query tokens.
-function mediaUrl(path, token, params = new URLSearchParams()) {
+function mediaUrl(path, token, params = new URLSearchParams(), base = getBaseUrl()) {
   if (token) params.set('token', encodeQueryToken(token))
   const query = params.toString()
-  return `${getBaseUrl()}${path}${query ? `?${query}` : ''}`
+  return `${base}${path}${query ? `?${query}` : ''}`
 }
 
-export function recordingFileUrl(id, recordingId) {
-  return mediaUrl(`/cams/${id}/recordings/${encodeURIComponent(recordingId)}/file`, getAccessToken())
+export function recordingFileUrl(id, recordingId, base) {
+  return recordingFileUrlWithToken(id, recordingId, getAccessToken(), base)
 }
 
-export function recordingFileUrlWithToken(id, recordingId, shareToken) {
-  return mediaUrl(`/cams/${id}/recordings/${encodeURIComponent(recordingId)}/file`, shareToken)
+export function recordingFileUrlWithToken(id, recordingId, shareToken, base) {
+  return mediaUrl(`/cams/${id}/recordings/${encodeURIComponent(recordingId)}/file`, shareToken, undefined, base)
 }
 
 export function recordingSnapshotUrl(id, recordingId, at, token = getAccessToken()) {

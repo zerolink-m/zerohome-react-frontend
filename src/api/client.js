@@ -8,69 +8,50 @@ import { timedFetch } from '../utils/timingsLog'
 // fetch с логом таймингов (VITE_TIMINGS_LOGGING) поверх WebRTC-трассы; выключено — обычный fetch.
 const apiFetch = (url, opts) => timedFetch(url, opts, tracedFetch)
 
-import { MAIN_BASE_URL, WS_BASE_URL as WS_URL, getBaseUrl, markWsUnhealthy, HOST_SWITCH_ENABLED } from './endpoints'
-
-// BASE_URL — основной хост (фолбэк и публичные ссылки). Для запросов и синхронных URL с токеном
-// используйте getBaseUrl(): по умолчанию это WS-хост, при его сбое — основной (см. endpoints.js).
-export const BASE_URL = MAIN_BASE_URL
-export const WS_BASE_URL = WS_URL
+import { getBaseUrl, markServerFailed, selectServer, servers } from './endpoints'
 export { getBaseUrl }
 
-const WS_HOST_TIMEOUT_MS = 9000 // ожидание ответа (заголовков) от WS-хоста до фолбэка
+const HOST_TIMEOUT_MS = 9000
 const PROXY_FAIL = new Set([502, 503, 504])
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 
-function isEnvelope(j) {
-  return !!j && typeof j === 'object' && 'code' in j
+async function parseEnvelope(response) {
+  const json = await response.json().catch(() => null)
+  return json && typeof json === 'object' && 'code' in json ? json : null
 }
 
-// Запрос на текущий хост с одним фолбэком на основной.
-// Повторяем только безопасные запросы. Сетевой сбой или ответ прокси не
-// гарантируют, что сервер не успел применить мутацию.
-async function hostFetch(path, init, { expectJson = true } = {}) {
+// A server hint pins an operation to that HTTP endpoint (e.g. configuration fetched for a media attempt).
+async function hostFetch(path, init, { expectJson = true, base } = {}) {
   const method = (init.method || 'GET').toUpperCase()
   const safe = SAFE_METHODS.has(method)
-  const base = getBaseUrl()
-  const parseEnvelope = async (res) => {
-    const json = await res.json().catch(() => null)
-    return isEnvelope(json) ? json : null
+  const attempted = new Set()
+  let lastResponse, lastError
+  if (base && !servers.some(server => server.address === base && server.supported.includes('http'))) {
+    throw new Error('HTTP server is not configured in SERVERS')
   }
-  const parse = (res) => expectJson ? parseEnvelope(res) : null
-  if (!HOST_SWITCH_ENABLED || base === MAIN_BASE_URL) {
-    const res = await apiFetch(`${base}${path}`, init)
-    return { res, json: await parse(res) }
+  while (true) {
+    const address = base || selectServer('http', { exclude: attempted })?.address
+    if (!address || attempted.has(address)) break
+    attempted.add(address)
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), HOST_TIMEOUT_MS)
+    try {
+      const res = await apiFetch(`${address}${path}`, { ...init, signal: controller.signal })
+      const json = expectJson || PROXY_FAIL.has(res.status) ? await parseEnvelope(expectJson ? res : res.clone()) : null
+      // Application failures, including a CursedAPI 502, don't mean that the host is down.
+      const transportFailure = !json && (PROXY_FAIL.has(res.status) || (expectJson && res.ok))
+      if (!transportFailure) return { res, json }
+      lastResponse = { res, json }
+      markServerFailed(address, 'http')
+      if (!safe || base) return lastResponse
+    } catch (error) {
+      lastError = error
+      markServerFailed(address, 'http')
+      if (!safe || base) throw error
+    } finally { clearTimeout(timer) }
   }
-
-  const fallback = async (reason) => {
-    markWsUnhealthy(`${method} ${path.split('?')[0]}: ${reason}`)
-    const res = await apiFetch(`${MAIN_BASE_URL}${path}`, init)
-    return { res, json: await parse(res) }
-  }
-
-  const ac = new AbortController()
-  const timer = setTimeout(() => ac.abort(), WS_HOST_TIMEOUT_MS)
-  let res
-  try {
-    res = await apiFetch(`${base}${path}`, { ...init, signal: ac.signal })
-  } catch (e) {
-    clearTimeout(timer)
-    const timedOut = e?.name === 'AbortError'
-    const reason = timedOut ? `таймаут ${WS_HOST_TIMEOUT_MS}ms` : 'сетевая ошибка'
-    if (safe) return fallback(reason)
-    markWsUnhealthy(`${method} ${path.split('?')[0]}: ${reason} (повтор не делаем)`)
-    throw e
-  }
-  clearTimeout(timer)
-  // HTTP 502 может быть ответом самого API (361/363), а не прокси.
-  const json = expectJson || PROXY_FAIL.has(res.status)
-    ? await parseEnvelope(expectJson ? res : res.clone())
-    : null
-  const invalidResponse = !json && (expectJson || PROXY_FAIL.has(res.status))
-  if (invalidResponse) {
-    if (safe) return fallback(`HTTP ${res.status}, ответ не JSON-конверт`)
-    markWsUnhealthy(`${method} ${path.split('?')[0]}: HTTP ${res.status}, ответ не JSON-конверт (повтор не делаем)`)
-  }
-  return { res, json }
+  if (lastResponse) return lastResponse
+  throw lastError ?? new Error('No available HTTP server in SERVERS')
 }
 
 export class ApiError extends Error {
@@ -248,7 +229,7 @@ export async function getValidAccessToken() {
 }
 
 // bearer — явный токен для Authorization (например share-токен); тогда обновление access не выполняется.
-export async function request(path, { method = 'GET', body, auth = true, allowNonZero = false, bearer = null, includeMetadata = false, _isRetry = false } = {}) {
+export async function request(path, { method = 'GET', body, auth = true, allowNonZero = false, bearer = null, includeMetadata = false, base, _isRetry = false } = {}) {
   const headers = {}
 
   // Добавляем x-pwa header для auth эндпоинтов
@@ -283,7 +264,7 @@ export async function request(path, { method = 'GET', body, auth = true, allowNo
         method,
         headers,
         body: body !== undefined ? JSON.stringify(body) : undefined,
-      }))
+      }, { base }))
     } catch (e) {
       throw new ApiError(CODES.SERVER_ERROR, 'Не удалось связаться с сервером', 0)
     }
@@ -299,8 +280,8 @@ export async function request(path, { method = 'GET', body, auth = true, allowNo
     // при параллельном входе другой вкладки повторяем один раз с её новым bearer.
     if (auth && !bearer && res.status === 401 && isSessionDead(json.code)) {
       const sent = headers['Authorization']?.slice(7) || null
-      if (!_isRetry && getAccessToken() && getAccessToken() !== sent) {
-        return request(path, { method, body, auth, allowNonZero, bearer, includeMetadata, _isRetry: true })
+      if (!_isRetry && SAFE_METHODS.has(method.toUpperCase()) && getAccessToken() && getAccessToken() !== sent) {
+        return request(path, { method, body, auth, allowNonZero, bearer, includeMetadata, base, _isRetry: true })
       }
       if (sent) clear(sent)
     }

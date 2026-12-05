@@ -21,4 +21,6 @@ jobs:
       - name: Run API contract tests
         run: npm run test:api
       - name: Build frontend
+        env:
+          SERVERS: '{"strategy":"round-robin","servers":[{"address":"https://api.example.test/v1","supported":["http","websocket"]}]}'
         run: npm run build
