@@ -238,7 +238,7 @@ function BatchWorkspace({ type, resource, auth, userId }) {
         setRevision(value => value + 1)
       }
     } catch (error) {
-      const outcome = splitBulkResult(error instanceof ApiError ? error.data?.[type] : null)
+      const outcome = splitBulkResult(error instanceof ApiError ? error.data?.[resource.wireKey ?? type] : null)
       if (outcome.failed.length) setResult({ ...outcome, action: kind })
       const invitationConflict = type === 'invitations' && [CODES.INVITATION_ALREADY_EXISTS, CODES.INVITATION_OWNER_FORBIDDEN].includes(error?.code)
       if (kind === 'create' && error instanceof ApiError && !invitationConflict) {

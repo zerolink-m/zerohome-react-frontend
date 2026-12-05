@@ -54,24 +54,6 @@ export function streamAuthHeaders() {
   return token ? { Authorization: `Bearer ${token}` } : {}
 }
 
-function recordingConfig(data) {
-  const c = data.recording_config || {}
-  return {
-    record: c.record ?? 0,
-    record_type: c.record_type ?? null,
-    record_metadata: c.record_metadata ?? null,
-  }
-}
-
-export function getRecordingSettings(id) {
-  return request(`/cams/${id}/recording`).then(recordingConfig)
-}
-
-// PATCH /v1/cams/{id}/recording: ответ — data.recording_config = { record, record_type, record_metadata }.
-export function patchRecordingSettings(id, body, options) {
-  return request(`/cams/${id}/recording`, { method: 'PATCH', body: wrapBody('recording_config', body, options) }).then(recordingConfig)
-}
-
 // List-query записей (default 25, max 255) + временной диапазон from/to (Unix UTC).
 export function listRecordings(id, { offset, limit, from, to, ...listQuery } = {}) {
   const params = new URLSearchParams(buildQuery({ offset, limit, ...listQuery }).slice(1))
@@ -124,11 +106,6 @@ export function snapshotUrl(camId, token = getAccessToken()) {
   return mediaUrl(`/cams/${camId}/snapshot`, token)
 }
 
-// ONVIF settings
-export function patchOnvifSettings(camId, body, options) {
-  return request(`/cams/${camId}/onvif`, { method: 'PATCH', body: wrapBody('onvif', body, options) }).then(data => data.onvif)
-}
-
 // Push settings: PATCH принимает только настройки (серверные id/user_id/device_*/created_at/updated_at
 // из GET-ответа отклоняются как неизвестные поля API).
 const PUSH_READONLY = ['id', 'user_id', 'device_type', 'device_id', 'created_at', 'updated_at']
@@ -140,9 +117,9 @@ export function pushSettingsPatch(settings) {
 
 // Push settings
 export function getPushSettings(camId) {
-  return request(`/cams/${camId}/push-settings`).then(data => data.push_settings)
+  return request(`/cams/${camId}/push_settings`).then(data => data.push_settings)
 }
 
 export function patchPushSettings(camId, body, options) {
-  return request(`/cams/${camId}/push-settings`, { method: 'PATCH', body: wrapBody('push_settings', pushSettingsPatch(body), options) }).then(data => data.push_settings)
+  return request(`/cams/${camId}/push_settings`, { method: 'PATCH', body: wrapBody('push_settings', pushSettingsPatch(body), options) }).then(data => data.push_settings)
 }

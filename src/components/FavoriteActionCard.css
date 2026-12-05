@@ -1,0 +1,40 @@
+.favorite-desktop-action { display: flex; padding-top: 8px; }
+.favorite-selected-label { color: var(--muted-text); font-size: .8125rem; }
+.favorite-keyboard-action { display: none; }
+.app-dialog.favorite-action-dialog {
+  width: min(100%, 400px);
+  padding: clamp(16px, 5vw, 24px);
+  background: var(--card-bg);
+  color: var(--text);
+  border: 0;
+  border-radius: 20px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, .35);
+}
+.favorite-action-title { font-size: 1.125rem; line-height: 1.25; margin: 0; overflow-wrap: anywhere; }
+.favorite-action-device { color: var(--muted-text); margin: 8px 0 20px; overflow-wrap: anywhere; }
+.favorite-dialog-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.favorite-dialog-actions button { min-height: 44px; min-width: 0; text-align: center; overflow-wrap: anywhere; }
+.favorite-dialog-primary { font-weight: 600; }
+@media (max-width: 300px) {
+  .favorite-dialog-actions { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .favorite-desktop-action { display: none; }
+  .favorite-action-card > .dash-card,
+  .favorite-action-card > .dash-card * {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  .favorite-action-card :is(a, img) { -webkit-user-drag: none; }
+  .favorite-action-card > .favorite-keyboard-action { display: block; }
+  .favorite-keyboard-action:not(:focus-within) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    pointer-events: none;
+  }
+}

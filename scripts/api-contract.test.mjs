@@ -9,6 +9,7 @@ const tokenQuery = token => token.match(/.{1,10}/g).join('-')
 
 const list = key => ({ [key]: [{ id: 7 }], settings: { total: 31, limit: 25, offset: 0 } })
 const named = key => ({ [key]: { id: 7 } })
+const favorite = { id: 19, device_type: 'cams', device_id: 7, position: 1, added_at: 1760000000 }
 
 // The last item is the mocked CursedJSON data, not an extra request argument.
 const cases = [
@@ -30,62 +31,69 @@ const cases = [
   ['sessions', 'deleteSessionsBulk', [7, [8, 9]], 'DELETE', '/users/7/sessions/bulk/8,9', { sessions: [] }],
   ['nodes', 'listNodes', [], 'GET', '/nodes', list('nodes')],
   ['nodes', 'getNode', ['node-1'], 'GET', '/nodes/node-1', named('node')],
-  ['nodes', 'patchNode', ['node-1', { settings: {} }], 'PATCH', '/nodes/node-1', named('node'), true, 'node'],
-  ['systemSettings', 'listSystemSettings', [], 'GET', '/system-settings', list('system_settings')],
-  ['systemSettings', 'getSystemSetting', ['key'], 'GET', '/system-settings/key', named('system_setting')],
-  ['systemSettings', 'patchSystemSetting', ['key', 1], 'PATCH', '/system-settings/key', named('system_setting'), true, 'setting'],
+  ['nodes', 'getNodeSettings', ['node-1'], 'GET', '/nodes/node-1/node_settings', { node_settings: {} }],
+  ['nodes', 'getNodeCapabilities', ['node-1'], 'GET', '/nodes/node-1/node_capabilities', { node_capabilities: {} }],
+  ['nodes', 'patchNodeSettings', ['node-1', { workers: 4 }], 'PATCH', '/nodes/node-1/node_settings', { node_settings: { workers: 4 } }, true, 'node_settings'],
+  ['nodes', 'patchNodeCapabilities', ['node-1', { ingest: { capacity: 0 } }], 'PATCH', '/nodes/node-1/node_capabilities', { node_capabilities: { ingest: { capacity: 0 } } }, true, 'node_capabilities'],
+  ['systemSettings', 'listSystemSettings', [], 'GET', '/global_settings', list('global_settings')],
+  ['systemSettings', 'getSystemSetting', ['key'], 'GET', '/global_settings/key', named('global_setting')],
+  ['systemSettings', 'patchSystemSetting', ['key', 1], 'PATCH', '/global_settings/key', named('global_setting'), true, 'global_setting'],
   ['cluster', 'getCluster', [], 'GET', '/cluster', named('cluster')],
   ['cluster', 'listAssignments', [], 'GET', '/assignments', list('assignments')],
   ['cluster', 'getAssignment', ['hls', 7], 'GET', '/assignments/hls/7', named('assignment')],
   ['cams', 'getPtz', [7], 'GET', '/cams/7/ptz', named('ptz')],
   ['cams', 'setPtz', [7, { pan: 0 }], 'POST', '/cams/7/ptz', named('ptz'), true, 'ptz'],
-  ['cams', 'patchOnvifSettings', [7, { onvif_enabled: 1 }], 'PATCH', '/cams/7/onvif', named('onvif'), true, 'onvif'],
-  ['cams', 'getRecordingSettings', [7], 'GET', '/cams/7/recording', named('recording_config')],
-  ['cams', 'patchRecordingSettings', [7, { record: 0 }], 'PATCH', '/cams/7/recording', named('recording_config'), true, 'recording_config'],
   ['cams', 'listRecordings', [7], 'GET', '/cams/7/recordings', list('recordings')],
   ['cams', 'getRecording', [7, 'clip'], 'GET', '/cams/7/recordings/clip', named('recording')],
-  ['cams', 'getPushSettings', [7], 'GET', '/cams/7/push-settings', named('push_settings')],
-  ['cams', 'patchPushSettings', [7, { enabled: true }], 'PATCH', '/cams/7/push-settings', named('push_settings'), true, 'push_settings'],
+  ['cams', 'getPushSettings', [7], 'GET', '/cams/7/push_settings', named('push_settings')],
+  ['cams', 'patchPushSettings', [7, { enabled: true }], 'PATCH', '/cams/7/push_settings', named('push_settings'), true, 'push_settings'],
   ['cams', 'getMotionStatus', [7], 'GET', '/cams/7/motion/status', named('motion')],
   ['cams', 'startMotionDetection', [7], 'POST', '/cams/7/motion/start', named('motion')],
   ['cams', 'stopMotionDetection', [7], 'POST', '/cams/7/motion/stop', named('motion')],
-  ['motion', 'listMotionEvents', [7], 'GET', '/cams/7/motion/events', list('motion_events')],
-  ['motion', 'getMotionEvent', [7], 'GET', '/motion/events/7', named('motion_event')],
-  ['motion', 'deleteMotionEvent', [7], 'DELETE', '/motion/events/7', named('motion_event')],
+  ['motion', 'listMotionEvents', [7], 'GET', '/cams/7/motion_events', list('motion_events')],
+  ['motion', 'getMotionEvent', [7], 'GET', '/motion_events/7', named('motion_event')],
+  ['motion', 'deleteMotionEvent', [7], 'DELETE', '/motion_events/7', named('motion_event')],
   ['switches', 'openSwitch', [7], 'POST', '/switches/7/open', { open: { success: true } }],
-  ['switches', 'getSwitchState', [7], 'GET', '/switches/7/state', { state: { state: 0 } }],
+  ['switches', 'getSwitch', [7, { shareToken: publicToken }], 'GET', '/switches/7', { switch: { id: 7, state: 0, state_updated_at: 1760000000 } }, publicToken],
   ['switches', 'setSwitchState', [7, 1], 'POST', '/switches/7/state', { state: { state: 1 } }, true, 'state'],
-  ['switches', 'getSwitchPushSettings', [7], 'GET', '/switches/7/push-settings', named('push_settings')],
-  ['switches', 'patchSwitchPushSettings', [7, { enabled: true }], 'PATCH', '/switches/7/push-settings', named('push_settings'), true, 'push_settings'],
+  ['switches', 'getSwitchPushSettings', [7], 'GET', '/switches/7/push_settings', named('push_settings')],
+  ['switches', 'patchSwitchPushSettings', [7, { enabled: true }], 'PATCH', '/switches/7/push_settings', named('push_settings'), true, 'push_settings'],
   ['connections', 'syncConnection', [7], 'POST', '/connections/7/sync', named('connection')],
   ['invitations', 'acceptInvitation', [7], 'POST', '/invitations/7/accept', named('invitation')],
   ['invitations', 'declineInvitation', [7], 'POST', '/invitations/7/decline', named('invitation')],
+  ['invitations', 'listPendingInvitations', [], 'GET', '/invitations/pending', list('invitations')],
+  ['favorites', 'listFavorites', [], 'GET', '/favorites', { favorites: [favorite] }],
+  ['favorites', 'addFavorite', ['cams', 7], 'POST', '/favorites', { favorite }, true, 'favorite'],
+  ['favorites', 'removeFavorite', [19], 'DELETE', '/favorites/19', { favorite: { id: 19 } }],
+  ['favorites', 'saveFavoriteOrder', [[19]], 'PUT', '/favorites/order', { favorites: [favorite] }, true, 'favorite_order'],
+  ['tileLayout', 'getTileLayout', [], 'GET', '/tile-layout', { tile_layout: { home: [], cams: ['cam:7'], switches: [], connections: [] } }],
+  ['tileLayout', 'putTileLayout', ['cams', ['cam:7']], 'PUT', '/tile-layout/cams', { tile_layout: { area: 'cams', tiles: ['cam:7'] } }, true, 'tile_layout'],
   ['stats', 'getAllStats', [24], 'GET', '/stats', { system: {} }],
   ...Object.entries({ System: 'system', Stream: 'streams', Camera: 'cameras', Recording: 'recordings', Motion: 'motion', User: 'users', Error: 'errors', Performance: 'performance' })
     .map(([name, route]) => ['stats', `get${name}Stats`, [], 'GET', `/stats/${route}`, { [route]: {} }]),
 ]
 
-for (const [path, key, name, plural, body] of [
+for (const [path, key, name, plural, body, module = path] of [
   ['users', 'user', 'User', 'Users', { name: 'A', surname: 'B', email: 'test@example.test', password: 'test-value' }],
   ['cams', 'cam', 'Cam', 'Cams', { protocol: 'rtsp', address: 'example.test', port: 554, username: 'test', password: 'test-value' }],
   ['switches', 'switch', 'Switch', 'Switches', { control_protocol: 'custom', control_metadata: {} }],
   ['connections', 'connection', 'Connection', 'Connections', { provider: 'ufanet-smart-home', name: 'Test', meta: { contract: 'test', password: 'test-value' } }],
   ['invitations', 'invitation', 'Invitation', 'Invitations', { device_type: 'cams', device_id: 7, email: 'test@example.test' }],
-  ['shares', 'share', 'Share', 'Shares', { device_type: 'cams', device_id: 7, type: 'stream' }],
+  ['sharings', 'sharing', 'Share', 'Shares', { device_type: 'cams', device_id: 7, type: 'stream' }, 'shares'],
 ]) {
   cases.push(
-    [path, `list${plural}`, [], 'GET', `/${path}`, list(path)],
-    [path, `get${name}`, [7], 'GET', `/${path}/7`, named(key)],
-    [path, `create${name}`, [body], 'POST', `/${path}`, named(key), true, key],
-    [path, `delete${name}`, [7], 'DELETE', `/${path}/7`, named(key)],
-    [path, `get${plural}Bulk`, [[7, 8]], 'GET', `/${path}/bulk/7,8`, { [path]: [] }],
-    [path, `create${plural}Bulk`, [[body]], 'POST', `/${path}/bulk`, { [path]: [] }, true, path],
-    [path, `delete${plural}Bulk`, [[7, 8]], 'DELETE', `/${path}/bulk/7,8`, { [path]: [] }],
+    [module, `list${plural}`, [], 'GET', `/${path}`, list(path)],
+    [module, `get${name}`, [7], 'GET', `/${path}/7`, named(key)],
+    [module, `create${name}`, [body], 'POST', `/${path}`, named(key), true, key],
+    [module, `delete${name}`, [7], 'DELETE', `/${path}/7`, named(key)],
+    [module, `get${plural}Bulk`, [[7, 8]], 'GET', `/${path}/bulk/7,8`, { [path]: [] }],
+    [module, `create${plural}Bulk`, [[body]], 'POST', `/${path}/bulk`, { [path]: [] }, true, path],
+    [module, `delete${plural}Bulk`, [[7, 8]], 'DELETE', `/${path}/bulk/7,8`, { [path]: [] }],
   )
-  if (path !== 'shares' && path !== 'invitations') {
+  if (path !== 'sharings' && path !== 'invitations') {
     cases.push(
-      [path, `patch${name}`, [7, { name: 'New name' }], 'PATCH', `/${path}/7`, named(key), true, key],
-      [path, `patch${plural}Bulk`, [[7, 8], [{ name: 'A' }, { name: 'B' }]], 'PATCH', `/${path}/bulk/7,8`, { [path]: [] }, true, path],
+      [module, `patch${name}`, [7, { name: 'New name' }], 'PATCH', `/${path}/7`, named(key), true, key],
+      [module, `patch${plural}Bulk`, [[7, 8], [{ name: 'A' }, { name: 'B' }]], 'PATCH', `/${path}/bulk/7,8`, { [path]: [] }, true, path],
     )
   }
 }
@@ -162,6 +170,63 @@ test('ZeroCams API adapters use documented paths, auth and request envelopes', a
       })
     }
 
+    await t.test('camera configuration is flat and keeps explicit nulls', async () => {
+      calls = []
+      const settings = { record: 0, record_type: null, record_metadata: null, onvif_enabled: 1, onvif_snapshot_enabled: 0, onvif_ptz_enabled: 1 }
+      const cam = { id: 7, ...settings }
+      reply = () => json({ cam })
+      const { getCam, patchCam } = await api('cams')
+      assert.deepEqual(await getCam(7), cam)
+      assert.deepEqual(await patchCam(7, settings), cam)
+      assert.equal(calls[0].url.pathname, '/v1/cams/7')
+      assert.equal(calls[1].url.pathname, '/v1/cams/7')
+      assert.deepEqual(calls[1].body, { data: { cam: settings } })
+    })
+
+    await t.test('public switch reads use only the share bearer and preserve saved state', async () => {
+      calls = []
+      const item = { id: 7, state: 0, state_updated_at: 1760000000 }
+      reply = () => json({ switch: item })
+      assert.deepEqual(await (await api('switches')).getSwitch(7, { shareToken: publicToken }), item)
+      assert.equal(calls[0].url.search, '')
+      assert.equal(calls[0].headers.get('Authorization'), `Bearer ${publicToken}`)
+    })
+
+    await t.test('global settings and sharing bulk errors use their renamed wire keys', async () => {
+      calls = []
+      const setting = { key: 'example', value: 1 }
+      reply = () => json({ global_setting: setting }, '002', 200, {}, { revision: 3, restart_required: true })
+      assert.deepEqual(await (await api('systemSettings')).patchSystemSetting('example', 1), { setting, revision: 3, restartRequired: true })
+      assert.deepEqual(calls[0].body, { data: { global_setting: { value: 1 } } })
+      const { bulkResources, splitBulkResult } = await api('bulkManagement')
+      const failed = { succeeded: [], failed: [{ id: 7, error: 'Test failure' }] }
+      reply = () => json({ sharings: failed }, '269', 422)
+      const resource = bulkResources.shares
+      await assert.rejects(resource.remove([7]), error => {
+        assert.deepEqual(splitBulkResult(error.data[resource.wireKey]), failed)
+        return true
+      })
+      assert.equal(calls[1].url.pathname, '/v1/sharings/bulk/7')
+    })
+
+    await t.test('personalization writes use exact envelopes and favorite record ids', async () => {
+      const favorites = await api('favorites')
+      const layout = await api('tileLayout')
+      calls = []
+      reply = call => call.url.pathname === '/v1/tile-layout/cams'
+        ? json({ tile_layout: { area: 'cams', tiles: [] } }, '002')
+        : call.method === 'POST' ? json({ favorite }, '039', 201)
+          : json({ favorites: [favorite] }, '002')
+      assert.deepEqual(await favorites.addFavorite('cams', 7), favorite)
+      assert.deepEqual(await favorites.saveFavoriteOrder([19]), [favorite])
+      assert.deepEqual(await layout.putTileLayout('cams', []), [])
+      assert.deepEqual(calls.map(call => call.body), [
+        { data: { favorite: { device_type: 'cams', device_id: 7 } } },
+        { data: { favorite_order: { ids: [19] } } },
+        { data: { tile_layout: { tiles: [] } } },
+      ])
+    })
+
     await t.test('connection invitations respect rollout and repeat accept is successful', async () => {
       const invitations = await api('invitations')
       const invitation = { device_type: 'connections', device_id: 7, email: 'guest@example.test' }
@@ -225,23 +290,21 @@ test('ZeroCams API adapters use documented paths, auth and request envelopes', a
         ingest: { supported: true, capacity: null },
         motion: { supported: false, capacity: 0 },
       }
-      reply = () => json({ node: { capabilities } }, '002')
-      const result = await (await api('nodes')).patchNode('node-1', { settings, capabilities })
-      assert.deepEqual(calls[0].body.data.node, {
-        settings,
-        capabilities: {
-          hls: { enabled: false },
-          ingest: { capacity: null },
-          motion: { capacity: 0 },
-        },
-      })
+      const { patchNodeSettings, patchNodeCapabilities } = await api('nodes')
+      reply = () => json({ node_settings: settings }, '002', 200, {}, { revision: 5, restart_required: true })
+      assert.deepEqual(await patchNodeSettings('node-1', settings), { value: settings, revision: 5, restartRequired: true })
+      assert.deepEqual(calls[0].body.data, { node_settings: settings })
+      reply = () => json({ node_capabilities: capabilities }, '002')
+      const result = await patchNodeCapabilities('node-1', capabilities)
+      assert.deepEqual(calls[1].body.data, { node_capabilities: {
+        hls: { enabled: false }, ingest: { capacity: null }, motion: { capacity: 0 },
+      } })
       assert.equal(capabilities.hls.supported, true)
-      assert.equal(result.node.capabilities.motion.supported, false)
-      const { patchNode } = await api('nodes')
-      await patchNode('node-1', { capabilities: { motion: { capacity: 3 } } })
-      assert.deepEqual(calls[1].body.data.node.capabilities, { motion: { capacity: 3 } })
-      await assert.rejects(async () => patchNode('node-1', { capabilities: { motion: { capacity: -1 } } }), TypeError)
-      assert.equal(calls.length, 2)
+      assert.equal(result.value.motion.supported, false)
+      await patchNodeCapabilities('node-1', { motion: { capacity: 3 } })
+      assert.deepEqual(calls[2].body.data.node_capabilities, { motion: { capacity: 3 } })
+      await assert.rejects(patchNodeCapabilities('node-1', { motion: { capacity: -1 } }), TypeError)
+      assert.equal(calls.length, 3)
     })
 
     await t.test('media URL paths and tokens', async () => {
@@ -265,7 +328,7 @@ test('ZeroCams API adapters use documented paths, auth and request envelopes', a
       reply = () => new Response('jpeg', { status: 206, headers: { 'Content-Type': 'image/jpeg' } })
       const blob = await (await api('motion')).fetchMotionEventPhoto(7, { range: 'bytes=0-3', ifRange: '"etag"' })
       assert.equal(blob.type, 'image/jpeg')
-      assert.equal(calls[0].url.pathname, '/v1/motion/events/7/photo')
+      assert.equal(calls[0].url.pathname, '/v1/motion_events/7/photo')
       assert.equal(calls[0].url.search, '')
       assert.equal(calls[0].headers.get('Authorization'), `Bearer ${session}`)
       assert.equal(calls[0].headers.get('Range'), 'bytes=0-3')
@@ -347,6 +410,39 @@ test('ZeroCams API adapters use documented paths, auth and request envelopes', a
     delete globalThis.window
     await server.close()
   }
+})
+
+test('home tiles are sorted across pages; stale keys are ignored and unsaved tiles append', async () => {
+  const { collectTiles, orderTiles, moveTile, tileKey } = await import('../src/utils/tileOrder.js')
+  const catalog = [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }, { id: 5 }]
+  const offsets = []
+  const all = await collectTiles(async ({ offset, limit }) => {
+    offsets.push(offset)
+    // The server can return a smaller page than requested.
+    return { items: catalog.slice(offset, offset + Math.min(limit, 2)), total: catalog.length }
+  }, {}, 10, () => true)
+  assert.deepEqual(offsets, [0, 2, 4])
+  const byKey = row => tileKey('cams', row.id)
+  const sorted = orderTiles(all, ['cam:5', 'cam:99', 'cam:3', 'cam:5'], byKey)
+  assert.deepEqual(sorted.map(byKey), ['cam:5', 'cam:3', 'cam:1', 'cam:2', 'cam:4'])
+  assert.deepEqual(moveTile(sorted, 2, -1).map(byKey), ['cam:5', 'cam:1', 'cam:3', 'cam:2', 'cam:4'])
+})
+
+test('favorite ordering resolves device types independently and detects missing records', async () => {
+  const { favoriteOrderItems, moveTile } = await import('../src/utils/tileOrder.js')
+  const favorites = [
+    { id: 20, device_type: 'switches', device_id: 7 },
+    { id: 21, device_type: 'cams', device_id: 7 },
+    { id: 22, device_type: 'cams', device_id: 15 },
+  ]
+  const devices = [{ key: 'cam:7', label: 'Camera', detail: '#7' }, { key: 'switch:7', label: 'Switch', detail: '#7' }]
+  const partial = favoriteOrderItems(favorites, devices)
+  assert.equal(partial.complete, false)
+  assert.deepEqual(partial.items.map(({ key, label }) => [key, label]), [[20, 'Switch'], [21, 'Camera']])
+  const full = favoriteOrderItems(favorites, [...devices, { key: 'cam:15', label: 'Other', detail: '#15' }])
+  assert.equal(full.complete, true)
+  assert.deepEqual(moveTile(full.items, 0, 2).map(item => item.key), [21, 22, 20])
+  assert.deepEqual(full.items.map(item => item.key), [20, 21, 22])
 })
 
 test('WebRTC sends the answer before nested ICE candidates and terminates ICE with null', async () => {

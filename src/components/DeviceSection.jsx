@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useState } from 'react'
 import { useToast } from '../context/ToastContext'
-import { SEARCH_COLUMNS, SEARCH_COLUMN_LABELS, DEFAULT_LIMIT } from '../api/pagination'
+import { SEARCH_COLUMNS, SEARCH_COLUMN_LABELS, DEFAULT_LIMIT, LIMIT_MAX } from '../api/pagination'
+import { collectTiles, orderTiles, tileKey } from '../utils/tileOrder'
 import { useAuth } from '../context/AuthContext'
 import { loadListSnapshot, saveListSnapshot } from '../api/snapshots'
 import { flattenSwitches } from '../api/switches'
@@ -14,15 +15,7 @@ import { useLoadGate } from '../hooks/useLoadGate'
 import PageLoader from './PageLoader'
 import Button from './Button'
 
-function readCardOrder(key) {
-  if (!key) return []
-  try {
-    const order = JSON.parse(localStorage.getItem(key))
-    return Array.isArray(order) ? order.filter((id) => typeof id === 'string') : []
-  } catch {
-    return []
-  }
-}
+const EMPTY_ORDER = []
 
 // Переиспользуемая сворачиваемая секция устройства (камеры/выключатели/соединения).
 // props:
@@ -55,26 +48,30 @@ export default function DeviceSection({
   sectionId,
   forceOpen,
   headerAction,
-  reorderable = false,
+  order = EMPTY_ORDER,
+  refreshKey,
+  renderCard,
 }) {
-  const toast = useToast()
+  const { show } = useToast()
   const { uid } = useAuth()
   const [open, setOpen] = useState(defaultOpen)
   const contentId = useId()
-  const orderKey = reorderable && uid != null ? `zc-card-order:${uid}:${type}` : null
-  const storedOrder = useMemo(() => readCardOrder(orderKey), [orderKey])
-  const [cardOrder, setCardOrder] = useState(null)
-  const [orderMode, setOrderMode] = useState(false)
-  const [orderMessage, setOrderMessage] = useState('')
-  const order = cardOrder?.key === orderKey ? cardOrder.ids : storedOrder
   const [filter, setFilter] = useState({ offset: 0, limit: DEFAULT_LIMIT })
-  // Снимок прошлого ответа показывается сразу, свежие данные всё равно запрашиваются (см. api/snapshots.js).
+  const [revision, retry] = useState(0)
+  const catalogKey = JSON.stringify({ ...filter, offset: 0, limit: LIMIT_MAX })
+  const attemptKey = JSON.stringify([catalogKey, revision, refreshKey])
+  const [failedCatalog, setFailedCatalog] = useState(null)
+  const fallback = order.length > 0 && failedCatalog === attemptKey
+  const full = order.length > 0 && !fallback
+  const requestKey = full ? catalogKey : JSON.stringify(filter)
+  // Обычная выдача может сразу показать последнее превью, пока сервер отвечает.
   const [initialSnap] = useState(() => loadListSnapshot(uid, type, { offset: 0, limit: DEFAULT_LIMIT }))
   const [data, setData] = useState(initialSnap || { items: [], total: 0 })
   const [dataUid, setDataUid] = useState(uid)
+  const [dataRequest, setDataRequest] = useState(initialSnap && !full ? requestKey : null)
   const [loading, setLoading] = useState(!initialSnap)
   const [loadError, setLoadError] = useState(null)
-  const gate = useLoadGate(loading, loadError)
+  const gate = useLoadGate(loading || dataRequest !== requestKey, loadError)
 
   // Форсированное раскрытие (по hash-навигации из детальных страниц).
   useEffect(() => {
@@ -85,27 +82,35 @@ export default function DeviceSection({
     let cancelled = false
     async function run() {
       // Результаты поиска не сохраняем: снимок только для обычных страниц списка.
-      const snapshottable = !filter.search
-      const snap = snapshottable ? loadListSnapshot(uid, type, filter) : null
+      const query = JSON.parse(requestKey)
+      const snapshottable = !full && !query.search
+      const snap = snapshottable ? loadListSnapshot(uid, type, query) : null
       if (snap) {
         setData(snap)
         setDataUid(uid)
+        setDataRequest(requestKey)
         setLoading(false)
       } else {
         setLoading(true)
       }
       setLoadError(null)
       try {
-        const res = await load(filter)
+        const res = full ? { items: await collectTiles(load, query, LIMIT_MAX, () => !cancelled) } : await load(query)
         if (!cancelled) {
+          if (!full && query.offset > 0 && query.offset >= res.total) {
+            setFilter(current => ({ ...current, offset: Math.floor(Math.max(0, res.total - 1) / current.limit) * current.limit }))
+            return
+          }
           setData(res)
           setDataUid(uid)
-          if (snapshottable) saveListSnapshot(uid, type, filter, res)
+          setDataRequest(requestKey)
+          if (snapshottable) saveListSnapshot(uid, type, query, res)
         }
       } catch (e) {
         if (!cancelled) {
           // Есть снимок — оставляем его и сообщаем тостом; нет данных — красный этап с «Повторить».
-          if (snap) toast.error(e.message)
+          if (full) setFailedCatalog(attemptKey)
+          else if (snap) show('error', e.message)
           else setLoadError(e.message)
         }
       } finally {
@@ -116,43 +121,16 @@ export default function DeviceSection({
     return () => {
       cancelled = true
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filter, uid])
+  }, [requestKey, attemptKey, full, load, show, type, uid])
 
   const items = useMemo(() => {
     if (dataUid !== uid) return []
     return type === 'switches' ? flattenSwitches(data.items) : data.items
   }, [data.items, dataUid, type, uid])
-  const positions = new Map(order.map((id, index) => [id, index]))
-  const orderedItems = order.length ? [...items].sort((a, b) =>
-    (positions.get(String(a.id)) ?? Infinity) - (positions.get(String(b.id)) ?? Infinity)) : items
-  const canReorder = Boolean(orderKey && (items.length > 1 || order.length > 0))
-
-  function saveOrder(ids) {
-    setCardOrder({ key: orderKey, ids })
-    try {
-      if (ids.length) localStorage.setItem(orderKey, JSON.stringify(ids))
-      else localStorage.removeItem(orderKey)
-      return true
-    } catch {
-      return false
-    }
-  }
-
-  function moveCard(index, delta, control) {
-    const nextIndex = index + delta
-    if (nextIndex < 0 || nextIndex >= orderedItems.length) return
-    const ids = orderedItems.map((item) => String(item.id))
-    const [moved] = ids.splice(index, 1)
-    ids.splice(nextIndex, 0, moved)
-    const current = new Set(ids)
-    // Keep preferences for other pages. Changes affect only cards on the visible page.
-    const saved = saveOrder([...ids, ...order.filter((id) => !current.has(id))])
-    const name = orderedItems[index].name || `#${moved}`
-    setOrderMessage(`${name}: позиция ${nextIndex + 1} из ${ids.length}.${saved ? '' : ' Браузер не сохранил порядок.'}`)
-    requestAnimationFrame(() => { if (control.isConnected) control.focus({ preventScroll: true }) })
-  }
-
+  const orderedItems = useMemo(() => orderTiles(items, order, item => tileKey(type, item.id)), [items, order, type])
+  const total = full ? orderedItems.length : data.total
+  const offset = full ? Math.min(filter.offset, Math.floor(Math.max(0, total - 1) / filter.limit) * filter.limit) : filter.offset
+  const visible = full ? orderedItems.slice(offset, offset + filter.limit) : items
   return (
     <DashCard style={{ marginBottom: 24 }} id={sectionId}>
       <div
@@ -204,29 +182,16 @@ export default function DeviceSection({
             labels={SEARCH_COLUMN_LABELS[type]}
             appliedFilter={filter}
             onSearch={(patch) => setFilter((f) => ({ ...f, offset: 0, search_method: null, ...patch }))}
-          >
-            {!gate.busy && canReorder && (
-              <Button small aria-pressed={orderMode} onClick={() => setOrderMode((mode) => !mode)}>Порядок карточек</Button>
-            )}
-          </SearchBar>
+          />
 
           {gate.busy ? (
-            <PageLoader gate={gate} compact onRetry={() => setFilter((f) => ({ ...f }))} />
+            <PageLoader gate={gate} compact onRetry={() => retry(value => value + 1)} />
           ) : (
             <>
               {items.length === 0 && (
                 <div style={{ fontSize: 13, color: 'var(--muted-text)', marginBottom: 12 }}>{emptyText}</div>
               )}
-              {canReorder && orderMode && (
-                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-                  <Button small disabled={!order.length} onClick={() => {
-                    const saved = saveOrder([])
-                    setOrderMessage(saved ? 'Восстановлен исходный порядок.' : 'Порядок сброшен только на этой странице.')
-                  }}>Сбросить порядок</Button>
-                  <span style={{ fontSize: '0.75rem', color: 'var(--muted-text)' }}>Перемещайте карточки на текущей странице. Порядок сохраняется в этом браузере.</span>
-                </div>
-              )}
-              {orderKey && <span role="status" className="sr-only">{orderMessage}</span>}
+              {fallback && <p role="status" style={{ color: 'var(--muted-text)' }}>Не удалось загрузить весь список. Временно показан стандартный порядок.{' '}<Button small onClick={() => retry(value => value + 1)}>Повторить</Button></p>}
               <div
                 style={{
                   display: 'grid',
@@ -235,15 +200,10 @@ export default function DeviceSection({
                   gap: 16,
                 }}
               >
-                {orderedItems.map((it, index) => (
-                  <div key={it.id} className="device-grid-item">
-                    <CardComponent {...{ [cardProp]: it }} />
-                    {orderKey && orderMode && <div role="group" aria-label={`Порядок карточки: ${it.name || `#${it.id}`}`} style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                      <Button small disabled={index === 0} onClick={(event) => moveCard(index, -1, event.currentTarget)}>Раньше</Button>
-                      <Button small disabled={index === orderedItems.length - 1} onClick={(event) => moveCard(index, 1, event.currentTarget)}>Позже</Button>
-                    </div>}
-                  </div>
-                ))}
+                {visible.map(item => {
+                  const card = <CardComponent {...{ [cardProp]: item }} />
+                  return renderCard ? renderCard(item, card) : <div key={item.id} className="device-grid-item">{card}</div>
+                })}
                 <AddDevicePlaceholder
                   createTo={createTo}
                   createText={createText}
@@ -254,9 +214,9 @@ export default function DeviceSection({
           )}
 
           <Pagination
-            offset={filter.offset}
+            offset={offset}
             limit={filter.limit}
-            total={data.total}
+            total={total}
             onChange={(patch) => setFilter((f) => ({ ...f, ...patch }))}
           />
         </>

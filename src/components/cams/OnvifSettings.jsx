@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { patchOnvifSettings } from '../../api/cams'
+import { patchCam } from '../../api/cams'
 import { useToast } from '../../context/ToastContext'
 import Toggle from '../Toggle'
 import Button from '../Button'
@@ -25,7 +25,7 @@ export default function OnvifSettings({ camId, initialSettings, onSaved }) {
   async function handleSave() {
     try {
       setSaving(true)
-      const data = await patchOnvifSettings(camId, settings)
+      const data = await patchCam(camId, settings)
       const nextSettings = extractFlags(data)
       setSettings(nextSettings)
       onSaved?.(nextSettings)

@@ -1,5 +1,5 @@
-import { useRef, useState } from 'react'
-import { openSwitch } from '../../api/switches'
+import { useState } from 'react'
+import { useSwitchControl } from '../../hooks/useSwitchControl'
 import { ApiError } from '../../api/client'
 import { CODES } from '../../api/codes'
 import { describeDeviceError } from '../../utils/deviceAccess'
@@ -14,39 +14,31 @@ const UNKNOWN_RESULT = 'Не удалось подтвердить открыт�
 
 export default function OpenSwitchButton({ switchItem, fullWidth = false, shareToken }) {
   const toast = useToast()
-  const [confirming, setConfirming] = useState(false)
-  const [sending, setSending] = useState(false)
-  const inFlight = useRef(false)
+  const [confirmationKey, setConfirmationKey] = useState(null)
   const { id, enabled } = switchItem
+  const { key, loading, sending, open, isCurrent } = useSwitchControl(id, shareToken)
+  const busy = loading || sending
+  const confirming = confirmationKey === key
   const deviceName = switchItem.name || `#${id}`
   const label = enabled ? 'Открыть' : 'Открытие недоступно'
 
   async function handleOpen() {
-    if (inFlight.current) return
+    if (!confirming || busy) return
     if (!enabled) {
-      setConfirming(false)
+      setConfirmationKey(null)
       return
     }
 
-    inFlight.current = true
-    setSending(true)
-    try {
-      const result = await openSwitch(id, { shareToken })
-      if (result?.success === true) {
-        toast.success(`Открытие подтверждено: ${deviceName}`)
-      } else {
-        toast.error(UNKNOWN_RESULT)
-      }
-    } catch (error) {
-      if (!(error instanceof ApiError) || error.code === CODES.SERVER_ERROR || error.code === CODES.INTERNAL_SERVER_ERROR) {
-        toast.error(UNKNOWN_RESULT)
-      } else {
-        toast.error(describeDeviceError(error, 'Открытие недоступно: устройство не найдено или доступ закрыт.'))
-      }
-    } finally {
-      inFlight.current = false
-      setSending(false)
-      setConfirming(false)
+    const outcome = await open()
+    if (!outcome || !isCurrent()) return
+    setConfirmationKey(null)
+    const { error, result } = outcome
+    if (result?.success === true) {
+      toast.success(`Открытие подтверждено: ${deviceName}`)
+    } else if (!(error instanceof ApiError) || error.code === CODES.SERVER_ERROR || error.code === CODES.INTERNAL_SERVER_ERROR) {
+      toast.error(UNKNOWN_RESULT)
+    } else {
+      toast.error(describeDeviceError(error, 'Открытие недоступно: устройство не найдено или доступ закрыт.'))
     }
   }
 
@@ -59,7 +51,8 @@ export default function OpenSwitchButton({ switchItem, fullWidth = false, shareT
         aria-label={`${label}: ${deviceName}`}
         aria-haspopup="dialog"
         disabled={!enabled}
-        onClick={() => setConfirming(true)}
+        loading={busy}
+        onClick={() => setConfirmationKey(key)}
       >
         {label}
       </Button>
@@ -69,8 +62,8 @@ export default function OpenSwitchButton({ switchItem, fullWidth = false, shareT
         message={`Команда открытия будет отправлена устройству «${deviceName}».`}
         confirmLabel="Открыть"
         onConfirm={handleOpen}
-        onCancel={() => setConfirming(false)}
-        loading={sending}
+        onCancel={() => setConfirmationKey(null)}
+        loading={busy}
       />
     </>
   )

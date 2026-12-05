@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { getRecordingSettings, patchRecordingSettings } from '../../api/cams'
+import { getCam, patchCam } from '../../api/cams'
 import { useToast } from '../../context/ToastContext'
 import Button from '../Button'
 import Toggle from '../Toggle'
@@ -28,7 +28,7 @@ export default function RecordingSettings({ camId, onSaved }) {
       setLoading(true)
       setLoadError(null)
       try {
-        const data = await getRecordingSettings(camId)
+        const data = await getCam(camId)
         if (cancelled) return
         setRecord(data.record ? 1 : 0)
         setRecordType(data.record_type || '')
@@ -56,7 +56,7 @@ export default function RecordingSettings({ camId, onSaved }) {
         record_type: record === 1 ? recordType || null : null,
         record_metadata: record === 1 && recordType === 'local' ? { local: { path: localPath } } : null,
       }
-      const data = await patchRecordingSettings(camId, body)
+      const data = await patchCam(camId, body)
       setRecord(data.record ? 1 : 0)
       setRecordType(data.record_type || '')
       setLocalPath(data.record_metadata?.local?.path || '')

@@ -30,6 +30,7 @@ const SharedSwitchPage = lazy(timedImport('SharedSwitchPage', () => import('./pa
 const AccountPage = lazy(timedImport('AccountPage', () => import('./pages/AccountPage')))
 const SetupPage = lazy(timedImport('SetupPage', () => import('./pages/SetupPage')))
 const AdminPage = lazy(timedImport('AdminPage', () => import('./pages/AdminPage')))
+const TileOrderPage = lazy(timedImport('TileOrderPage', () => import('./pages/TileOrderPage')))
 const AdminUsersPage = lazy(timedImport('AdminUsersPage', () => import('./pages/AdminUsersPage')))
 const AdminUserSessionsPage = lazy(timedImport('AdminUserSessionsPage', () => import('./pages/AdminUserSessionsPage')))
 const StatsPage = lazy(timedImport('StatsPage', () => import('./pages/StatsPage')))
@@ -59,6 +60,7 @@ const ROUTE_TITLES = {
   '/connections/:id': 'Соединение',
   '/bulk': 'Массовые операции',
   '/account': 'Профиль',
+  '/account/tile-order': 'Порядок плиток',
   '/setup': 'Первоначальная настройка',
   '/admin': 'Админ-панель',
   '/admin/users': 'Пользователи',
@@ -122,6 +124,7 @@ export default function App() {
             <Route path="/connections/:id" element={<ConnectionDetailPage />} />
             <Route path="/bulk" element={<BulkManagementPage />} />
             <Route path="/account" element={<AccountPage />} />
+            <Route path="/account/tile-order" element={<TileOrderPage />} />
             <Route path="/setup" element={<SetupPage />} />
 
             <Route element={<ProtectedRoute adminOnly />}>

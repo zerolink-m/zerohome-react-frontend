@@ -28,6 +28,9 @@ const invitationDeviceLabels = new Map([['cams', 'Камера'], ['switches', '
 export default function AccountPage() {
   const { profile, role, refreshProfile, uid, sid, logout } = useAuth()
   const settingsId = useId()
+  useEffect(() => {
+    if (window.location.hash === '#appearance') document.getElementById('appearance')?.scrollIntoView()
+  }, [])
   const invitationEmail = profile?.email?.trim() || ''
   const navigate = useNavigate()
   const [confirmLogout, setConfirmLogout] = useState(false)
@@ -492,9 +495,12 @@ export default function AccountPage() {
         </DashCard>
       </div>
 
-      <div>
+      <div id="appearance">
         <h2 style={{ fontSize: 16, marginBottom: 16 }}>Оформление</h2>
         <DashCard>
+          <div style={{ marginBottom: 20 }}>
+            <Button to="/account/tile-order" style={{ minHeight: 44 }}>Настроить порядок плиток</Button>
+          </div>
           <div style={{ marginBottom: 20 }}>
             <div id={`${settingsId}-appearance`} style={{ fontSize: '0.8125rem', color: 'var(--muted-text)', marginBottom: 12 }}>
               Вариант оформления

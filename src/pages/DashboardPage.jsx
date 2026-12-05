@@ -3,37 +3,64 @@ import { Link } from 'react-router'
 import { listCams } from '../api/cams'
 import { listSwitches } from '../api/switches'
 import { listConnections } from '../api/connections'
+import { getTileLayout } from '../api/tileLayout'
+import { describeApiError } from '../api/client'
+import { useAuth } from '../context/AuthContext'
+import { useFavorites, favoriteKey } from '../hooks/useFavorites'
 import { CONNECTION_PROVIDERS } from '../components/connections/ConnectionCredentials'
 import CamCard from '../components/cams/CamCard'
 import SwitchCard from '../components/switches/SwitchCard'
 import ConnectionCard from '../components/connections/ConnectionCard'
 import DeviceSection from '../components/DeviceSection'
+import FavoritesSection from '../components/FavoritesSection'
+import FavoriteActionCard from '../components/FavoriteActionCard'
+import PendingInvitations from '../components/PendingInvitations'
 import Button from '../components/Button'
 import { useDashboardRefreshKey } from '../utils/dashboardRefresh'
+import { orderTiles } from '../utils/tileOrder'
 
-// Tuya Cloud нельзя создавать вручную — такие выключатели появляются только
-// автоматически из соединений. В форме создания оставляем только локальные
-// протоколы.
-const SWITCH_ADD_OPTIONS = [
-  { label: 'Tuya Local', protoKey: 'tuya_local' },
-  { label: 'Пользовательский HTTP', protoKey: 'custom' },
+const SECTIONS = [
+  { type: 'cams', title: 'Камеры', load: listCams, CardComponent: CamCard, cardProp: 'cam',
+    createText: '+ Добавить камеру', emptyText: 'Камеры не найдены' },
+  { type: 'switches', title: 'Выключатели', load: listSwitches, CardComponent: SwitchCard, cardProp: 'switchItem',
+    createText: '+ Добавить выключатель', emptyText: 'Выключатели не найдены',
+    addOptions: [{ label: 'Tuya Local', protoKey: 'tuya_local' }, { label: 'Пользовательский HTTP', protoKey: 'custom' }] },
+  { type: 'connections', title: 'Соединения', load: listConnections, CardComponent: ConnectionCard, cardProp: 'connection',
+    createText: '+ Добавить соединение', emptyText: 'Соединений нет',
+    addOptions: CONNECTION_PROVIDERS.map(({ label, value }) => ({ label, protoKey: value })) },
 ]
-
-const CONNECTION_ADD_OPTIONS = CONNECTION_PROVIDERS.map(({ label, value }) => ({ label, protoKey: value }))
-const SECTION_IDS = ['cams', 'switches', 'connections']
+const SECTION_IDS = SECTIONS.map(section => section.type)
+const EMPTY_ORDER = []
 
 export default function DashboardPage() {
-  // Меняется при клике по логотипу на главной: секции перемонтируются и заново грузят данные.
+  const { uid } = useAuth()
   const refreshKey = useDashboardRefreshKey()
-  // Форсированное раскрытие секции по hash: sectionId либо null.
+  return <Dashboard key={uid} uid={uid} refreshKey={refreshKey} />
+}
+
+function Dashboard({ uid, refreshKey }) {
+  const favorites = useFavorites(uid, refreshKey)
+  const [layout, setLayout] = useState(null)
+  const [layoutError, setLayoutError] = useState(null)
+  const [layoutRevision, reloadLayout] = useState(0)
   const [forceOpen, setForceOpen] = useState(null)
   const scrolledForRef = useRef(null)
+
+  useEffect(() => {
+    if (uid == null) return
+    let active = true
+    getTileLayout().then(data => {
+      if (active) { setLayout(data); setLayoutError(null) }
+    }).catch(error => {
+      if (active && error?.httpStatus !== 404 && error?.httpStatus !== 405) setLayoutError(describeApiError(error))
+    })
+    return () => { active = false }
+  }, [uid, layoutRevision, refreshKey])
 
   const applyHash = useCallback(() => {
     const hash = (window.location.hash || '').replace(/^#/, '')
     if (!SECTION_IDS.includes(hash)) return
     setForceOpen(hash)
-    // DOM может быть ещё не отрендерен (пришли с другой страницы) — ждём кадр.
     requestAnimationFrame(() => {
       const el = document.getElementById(hash)
       if (el && scrolledForRef.current !== hash) {
@@ -49,64 +76,32 @@ export default function DashboardPage() {
     return () => window.removeEventListener('hashchange', applyHash)
   }, [applyHash])
 
+  const home = orderTiles(SECTIONS, layout?.home ?? EMPTY_ORDER, section => section.type)
+
   return (
     <div>
       <div className="dashboard-header">
         <h1 style={{ fontSize: 20, margin: 0 }}>Устройства</h1>
         <Link to="/bulk" className="dashboard-bulk-action">Массовые операции</Link>
       </div>
-
-      <DeviceSection
-        key={`cams-${refreshKey}`}
-        sectionId="cams"
-        title="Камеры"
-        type="cams"
-        reorderable
-        load={listCams}
-        CardComponent={CamCard}
-        cardProp="cam"
-        createTo="/cams/new"
-        createText="+ Добавить камеру"
-        emptyText="Камеры не найдены"
-        iconSrc="/static-a-content/icons/cams.svg"
-        forceOpen={forceOpen === 'cams'}
-        headerAction={<Button small to="/cams/multi-view" className="multi-view-open">Multi-View</Button>}
-      />
-
-      {/* Показываем доступные по API выключатели, в том числе приглашённые. */}
-      <DeviceSection
-        key={`switches-${refreshKey}`}
-        sectionId="switches"
-        title="Выключатели"
-        type="switches"
-        reorderable
-        load={listSwitches}
-        CardComponent={SwitchCard}
-        cardProp="switchItem"
-        createTo="/switches/new"
-        createText="+ Добавить выключатель"
-        emptyText="Выключатели не найдены"
-        iconSrc="/static-a-content/icons/switches.svg"
-        addOptions={SWITCH_ADD_OPTIONS}
-        forceOpen={forceOpen === 'switches'}
-      />
-
-      <DeviceSection
-        key={`connections-${refreshKey}`}
-        sectionId="connections"
-        title="Соединения"
-        type="connections"
-        reorderable
-        load={listConnections}
-        CardComponent={ConnectionCard}
-        cardProp="connection"
-        createTo="/connections/new"
-        createText="+ Добавить соединение"
-        emptyText="Соединений нет"
-        addOptions={CONNECTION_ADD_OPTIONS}
-        iconSrc="/static-a-content/icons/connections.svg"
-        forceOpen={forceOpen === 'connections'}
-      />
+      <PendingInvitations uid={uid} refreshKey={refreshKey} />
+      <FavoritesSection favorites={favorites} />
+      {layoutError && <p role="alert">Не удалось загрузить порядок плиток: {layoutError}{' '}
+        <Button small onClick={() => reloadLayout(value => value + 1)}>Повторить</Button></p>}
+      {home.map(section => {
+        const { type } = section
+        return (
+          <DeviceSection key={type} {...section} sectionId={type} createTo={`/${type}/new`} iconSrc={`/static-a-content/icons/${type}.svg`}
+              forceOpen={forceOpen === type}
+              order={layout?.[type]} refreshKey={refreshKey}
+              renderCard={type !== 'connections' ? (device, card) => (
+                <FavoriteActionCard key={device.id} name={device.name || `#${device.id}`}
+                  ready={favorites.ready} selected={favorites.byKey.has(favoriteKey(type, device.id))} disabled={favorites.busy}
+                  onAction={() => favorites.toggle(type, device)}>{card}</FavoriteActionCard>
+              ) : undefined}
+              headerAction={type === 'cams' ? <Button small to="/cams/multi-view" className="multi-view-open">Multi-View</Button> : undefined} />
+        )
+      })}
     </div>
   )
 }

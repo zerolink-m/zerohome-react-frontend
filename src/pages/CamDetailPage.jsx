@@ -23,6 +23,7 @@ import MotionEventsCard from '../components/cams/MotionEventsCard'
 import { colors } from '../styles/tokens'
 import { canManageDevice, describeDeviceError } from '../utils/deviceAccess'
 import { formatUnixTs } from '../utils/format'
+import DeviceActivity from '../components/DeviceActivity'
 import { useLoadGate } from '../hooks/useLoadGate'
 import PageLoader from '../components/PageLoader'
 
@@ -199,6 +200,7 @@ function CamDetails({ id, auth: { uid, role, profile } }) {
           <span style={{ fontSize: 12, color: colors.white[3] }}>
             id: {displayCam.id} · {isUfanet ? 'Уфанет' : displayCam.protocol || '—'}
           </span>
+          {current && <DeviceActivity device={cam} camera />}
           {!current && <div role="status" style={{ fontSize: 12, color: colors.white[4], marginTop: 8 }}>Обновляем сведения о камере…</div>}
         </div>
         <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>

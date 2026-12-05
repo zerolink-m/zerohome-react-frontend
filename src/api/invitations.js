@@ -29,6 +29,10 @@ export function listInvitations(filter = { limit: LIMIT_MAX }) {
   return request(`/invitations${buildQuery(filter)}`).then(data => normalizeList(data, 'invitations'))
 }
 
+export function listPendingInvitations(filter) {
+  return request(`/invitations/pending${buildQuery(filter)}`).then(data => normalizeList(data, 'invitations'))
+}
+
 // POST /v1/invitations/{id}/accept — принять (адресат или admin). Тела нет. Ответ: data.invitation.
 export function acceptInvitation(id) {
   return request(`/invitations/${id}/accept`, { method: 'POST' }).then(data => data?.invitation ?? null)

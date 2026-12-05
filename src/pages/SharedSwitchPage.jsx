@@ -1,4 +1,4 @@
-import { useParams, useSearchParams } from 'react-router'
+import { useLocation, useParams, useSearchParams } from 'react-router'
 import StateToggle from '../components/switches/StateToggle'
 import OpenSwitchButton from '../components/switches/OpenSwitchButton'
 import DashCard from '../components/DashCard'
@@ -6,6 +6,7 @@ import { colors } from '../styles/tokens'
 
 export default function SharedSwitchPage() {
   const { switchId } = useParams()
+  const { key: navigationKey } = useLocation()
   const [searchParams] = useSearchParams()
   const token = searchParams.get('token')
   // Presentation hint only. The API checks the token and the real device type.
@@ -25,7 +26,7 @@ export default function SharedSwitchPage() {
         <h1 style={{ fontSize: 20, textAlign: 'center', wordBreak: 'break-all' }}>
           {openOnly ? 'СКУД' : 'Выключатель'} #{switchId}
         </h1>
-        <DashCard style={{ textAlign: 'center' }}>
+        <DashCard key={navigationKey} style={{ textAlign: 'center' }}>
           <div
             style={{
               fontSize: 11,

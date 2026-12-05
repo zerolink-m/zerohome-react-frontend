@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { Link } from 'react-router'
-import { getNode, isNodeCapacity, listNodes, patchNode } from '../api/nodes'
+import { getNode, isNodeCapacity, listNodes, patchNodeSettings, patchNodeCapabilities } from '../api/nodes'
 import Button from '../components/Button'
 import DashCard from '../components/DashCard'
 import InputField from '../components/InputField'
@@ -61,7 +61,7 @@ function ValueDisplay({ label, value }) {
   )
 }
 
-function SettingControl({ name, value, savedValue, onChange }) {
+function SettingControl({ name, value, savedValue, onChange, disabled }) {
   if (isSensitive(name, savedValue)) {
     return (
       <div style={{ padding: 12, borderRadius: 10, border: `1px solid ${colors.statuses.yellow.border}`, background: colors.statuses.yellow.bg }}>
@@ -72,15 +72,15 @@ function SettingControl({ name, value, savedValue, onChange }) {
   }
 
   if (typeof savedValue === 'boolean') {
-    return <Toggle checked={value} onChange={onChange} label={name} />
+    return <Toggle checked={value} onChange={onChange} label={name} disabled={disabled} />
   }
 
   if (typeof savedValue === 'number') {
-    return <InputField label={name} type="number" step="any" value={value} onChange={(event) => onChange(event.target.value)} />
+    return <InputField label={name} disabled={disabled} type="number" step="any" value={value} onChange={(event) => onChange(event.target.value)} />
   }
 
   if (typeof savedValue === 'string') {
-    return <InputField label={name} value={value} onChange={(event) => onChange(event.target.value)} />
+    return <InputField label={name} disabled={disabled} value={value} onChange={(event) => onChange(event.target.value)} />
   }
 
   return (
@@ -243,25 +243,40 @@ export default function AdminNodesPage() {
       if (!sameJson(next, savedSettings[key])) settingsPatch[key] = next
     }
 
-    const patch = {}
-    if (Object.keys(settingsPatch).length) patch.settings = settingsPatch
-    if (Object.keys(capabilitiesPatch).length) patch.capabilities = capabilitiesPatch
-    if (!Object.keys(patch).length) {
-      toast.info('Изменений для сохранения нет')
-      return
-    }
+    const updates = [
+      { label: 'локальные настройки', patch: settingsPatch, send: patchNodeSettings, apply: value => {
+        setSavedSettings(value)
+        setSettingsDraft(value)
+      } },
+      { label: 'политики возможностей', patch: capabilitiesPatch, send: patchNodeCapabilities, apply: value => {
+        setSavedCapabilities(value)
+        setCapabilitiesDraft(value)
+      } },
+    ].filter(({ patch }) => Object.keys(patch).length)
+    if (!updates.length) return
 
     setSaving(true)
     setEditError(null)
+    let completed = 0
+    const failures = []
     try {
-      const result = await patchNode(node.node_id, patch)
-      setRevision(result.revision ?? revision)
-      setRestartRequired(result.restartRequired)
-      toast.success('Конфигурация ноды сохранена')
-      await loadNode(node.node_id)
-      await loadNodes()
-    } catch (error) {
-      toast.error(error.message || 'Не удалось сохранить конфигурацию ноды')
+      for (const { label, patch, send, apply } of updates) {
+        try {
+          const result = await send(node.node_id, patch)
+          apply(result.value)
+          if (result.revision != null) setRevision(result.revision)
+          if (result.restartRequired) setRestartRequired(true)
+          completed++
+        } catch (error) {
+          failures.push(`${label}: ${error.message || 'ошибка запроса'}`)
+        }
+      }
+      if (failures.length) {
+        setEditError(`${completed ? 'Часть изменений сохранена. ' : ''}Не удалось сохранить: ${failures.join('; ')}.`)
+      } else {
+        toast.success('Конфигурация ноды сохранена')
+      }
+      if (completed) await loadNodes()
     } finally {
       setSaving(false)
     }
@@ -349,7 +364,7 @@ export default function AdminNodesPage() {
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: 12 }}>
                       {Object.entries(settingsDraft).map(([key, value]) => (
                         <DashCard key={key} style={{ padding: 14, minWidth: 0 }}>
-                          <SettingControl name={key} value={value} savedValue={savedSettings[key]} onChange={(next) => updateSetting(key, next)} />
+                          <SettingControl name={key} value={value} savedValue={savedSettings[key]} disabled={saving} onChange={(next) => updateSetting(key, next)} />
                         </DashCard>
                       ))}
                     </div>

@@ -96,14 +96,14 @@ JSON-тела с данными используют Request object:
 |---|---|---|
 | **bearer сессии** | `POST /auth/register`, `POST /auth/login`, разовый `POST /auth/new-refresh` | все защищённые эндпоинты (роль admin определяется по БД) |
 | **старый session JWT** | ранее выданный токен | только `POST /auth/new-refresh`, пока JWT и сессия действительны |
-| **share JWT** | `POST /shares` (поле `token`) | только эндпоинты с пометкой `share:<type>` (см. ниже) |
+| **share JWT** | `POST /sharings` (поле `token`) | только эндпоинты с пометкой `share:<type>` (см. ниже) |
 
 **Переход:** старый access JWT не принимается ни на одном маршруте, даже при существующей сессии. Клиент обменивает старый session/refresh JWT один раз через `/auth/new-refresh`; если его нет или он истёк, требуется повторный login. Миграция сохраняет старые строки сессий с `token_hash = NULL` для обмена; повторный/конкурентный обмен невозможен после первого успешного commit. Новый токен никогда не появляется в ответе до commit. Перед запуском новой версии обязательно применить Alembic-миграцию `47400_session_bearer`; существующие строки не удаляются. До завершения перехода оставьте прежний `JWT_SECRET_SESSION`: смена ключа делает старые refresh JWT непригодными для обмена; секреты старых access JWT более не используются. Старый `/auth/access` удалён.
 
 Передача:
 
 - `Authorization: Bearer <token>` — везде.
-- `?token=<token>` — **только** на эндпоинтах, которые встраиваются в `<video>`/`<img>`/`hls.js`/WebSocket: стрим, PTZ, live-снимок, HLS, `GET|POST /switches/{id}/state`, файл и снимок записи, WebRTC. Header `Authorization: Bearer` на них имеет приоритет. На остальных эндпоинтах `?token=` игнорируется (будет `177`).
+- `?token=<token>` — **только** на эндпоинтах, которые встраиваются в `<video>`/`<img>`/`hls.js`/WebSocket: стрим, PTZ, live-снимок, HLS, `POST /switches/{id}/state`, файл и снимок записи, WebRTC. Header `Authorization: Bearer` на них имеет приоритет. На остальных эндпоинтах `?token=` игнорируется (будет `177`).
 - **Dash-encoding**: в `?token=` клиент может вставлять `-` после каждых 10 символов (обход CDN/WAF). Проверяются обе формы — исходная и снятая по позициям; это поддерживается и на WebSocket. Заголовок передаётся без преобразования.
 
 Правила проверки:
@@ -120,12 +120,12 @@ JSON-тела с данными используют Request object:
 
 Все ответы 401 содержат `WWW-Authenticate: Bearer`.
 
-**Share-токены** (создание — `POST /shares`):
+**Share-токены** (создание — `POST /sharings`):
 
 | `type` | `device_type` | Даёт доступ к |
 |---|---|---|
 | `stream` | `cams` | `GET /cams/{id}/stream`, `GET|POST /cams/{id}/ptz`, `GET /cams/{id}/snapshot`, `GET /cams/{id}/hls/**`, WS `/cams/{id}/webrtc` (только этой камеры) |
-| `device_use` | `switches` | `GET|POST /switches/{id}/state` (только этого выключателя) |
+| `device_use` | `switches` | `GET /switches/{id}` (Bearer), `POST /switches/{id}/state` и `POST /switches/{id}/open` (только этого выключателя) |
 | `record` | `cams` | `GET /cams/{id}/recordings/{recording_id}/file` и `/snapshot` — только для камеры и файла из токена |
 
 Share-токен не даёт доступа к остальным эндпоинтам: на них он даёт `401/167`. Share-токен обходит проверки видимости/приглашений для своей камеры/выключателя.
@@ -229,7 +229,6 @@ Share-токен не даёт доступа к остальным эндпои
 |---|---|---|
 | `cams_snapshot_live` | 600 / 600 | `GET /cams/{id}/snapshot` |
 | `cams_recording_snapshot` | 3000 / 3000 (кэш 1 очко, генерация 3) | `GET /cams/{id}/recordings/{rid}/snapshot` |
-| `switches_state_read` | 300 / 300 | `GET /switches/{id}/state` |
 | `switches_state_write` | 30 / 30 | `POST /switches/{id}/state` |
 | `cams_webrtc` | 20 / 20 | подключение WS `/cams/{id}/webrtc` |
 | `webrtc_ice` | 60 / 60 | `GET /webrtc/ice` |
@@ -289,9 +288,9 @@ OPTIONS учитывает глобальный rate limit.
 
 | Метод | Путь | Тело | Результат |
 |---|---|---|---|
-| GET | `/v1/system-settings` | List-query | `data.system_settings[]`, `data.settings`; `metadata.revision`; секретные значения маскируются |
-| GET | `/v1/system-settings/{key}` | — | `data.system_setting = {key, value}`, `metadata.revision`; секретное значение не раскрывается |
-| PATCH | `/v1/system-settings/{key}` | Request object `data.setting.value` | Обновляет одно разрешённое глобальное значение; возвращает `data.system_setting`, `metadata.revision` и `metadata.restart_required: true` |
+| GET | `/v1/global_settings` | List-query | `data.global_settings[]`, `data.settings`; `metadata.revision`; секретные значения маскируются |
+| GET | `/v1/global_settings/{key}` | — | `data.global_setting = {key, value}`, `metadata.revision`; секретное значение не раскрывается |
+| PATCH | `/v1/global_settings/{key}` | Request object `data.global_setting.value` | Обновляет одно разрешённое глобальное значение; возвращает `data.global_setting`, `metadata.revision` и `metadata.restart_required: true` |
 
 Набор разрешённых ключей определяется runtime-конфигурацией приложения. В списке доступны сортировка и простой поиск по `key`; `filter` не поддерживается. Секреты не следует включать в логи.
 
@@ -301,11 +300,14 @@ OPTIONS учитывает глобальный rate limit.
 |---|---|---|---|
 | GET | `/v1/nodes` | List-query | `data.nodes[]` и `data.settings`; поля включают `node_id`, `address`, `started_at`, `heartbeat_at`, `version`, `settings`, `capabilities` |
 | GET | `/v1/nodes/{node_id}` | — | `data.node` с теми же полями |
-| PATCH | `/v1/nodes/{node_id}` | Request object `data.node.settings` и/или `data.node.capabilities` | Обновляет локальные настройки и политики возможностей; `metadata.revision`, `metadata.restart_required: true` |
+| GET | `/v1/nodes/{node_id}/node_settings` | — | `data.node_settings` |
+| PATCH | `/v1/nodes/{node_id}/node_settings` | `data.node_settings = {…}` | Полный `data.node_settings` после изменения; `metadata.revision` и `metadata.restart_required` |
+| GET | `/v1/nodes/{node_id}/node_capabilities` | — | `data.node_capabilities` |
+| PATCH | `/v1/nodes/{node_id}/node_capabilities` | `data.node_capabilities = {…}` | Полный `data.node_capabilities` после изменения; `metadata.revision` и `metadata.restart_required` |
 
 Ноды регистрируются приложением при запуске. API позволяет читать и менять локальную конфигурацию ноды, но не создавать или удалять ноды. Неизвестная нода — `215`.
 
-С v5.5.0 `data.node.capabilities.{ingest,motion}.capacity` задаёт лимит камер отдельно для каждой функции: `null` — без лимита, `0` — не назначать задачи этой функции, положительное целое — верхний предел. `supported` доступно только для чтения.
+С v5.5.0 `data.node_capabilities.{ingest,motion}.capacity` задаёт лимит камер отдельно для каждой функции: `null` — без лимита, `0` — не назначать задачи этой функции, положительное целое — верхний предел. `supported` доступно только для чтения.
 
 ### Назначения
 
@@ -450,18 +452,14 @@ OPTIONS учитывает глобальный rate limit.
 
 ### 6.3 ONVIF-настройки
 
-| Метод | Путь | Права | Тело | Ответ | Ошибки |
-|---|---|---|---|---|---|
-| PATCH | `/v1/cams/{id}/onvif` | access (владелец/admin) | `data.onvif = {onvif_enabled?, onvif_snapshot_enabled?, onvif_ptz_enabled?}` (0/1) | `002`, `data.onvif = {"id", "onvif_enabled", "onvif_snapshot_enabled", "onvif_ptz_enabled"}` | `189`, `215`, `269` |
-
-Rate limit 20 / 20 (`cams_write`). Всегда возвращает `002` (даже без изменений). Приглашённый (не владелец) получает `189`.
+Владелец или admin меняет `onvif_enabled`, `onvif_snapshot_enabled` и `onvif_ptz_enabled` (0/1) плоскими полями в `data.cam` через `PATCH /v1/cams/{id}`. Ответ — `data.cam`.
 
 ### 6.4 Запись и записи
 
+Настройки записи читаются из `data.cam` в `GET /v1/cams/{id}` и меняются плоскими полями `record`, `record_type`, `record_metadata` в `data.cam` через `PATCH /v1/cams/{id}`. `record_metadata` доступно владельцу и admin; явный `null` при PATCH допустим, если итоговая конфигурация валидна.
+
 | Метод | Путь | Права | Тело | Ответ | Ошибки |
 |---|---|---|---|---|---|
-| GET | `/v1/cams/{id}/recording` | access (владелец/admin) | — | `data.recording_config = {record, record_type, record_metadata}` | `189`, `215` |
-| PATCH | `/v1/cams/{id}/recording` | access (владелец/admin; у пользователя `allow_record = 1`) | `data.recording_config = {record?, record_type?, record_metadata?}` | `002`/`007`, `data.recording_config` | `386`, `189`, `215`, `269`, `059` |
 | GET | `/v1/cams/{id}/recordings` | access (видимая камера) | list-query + `from`, `to` (unix-секунды) | `data.recordings[]` + `settings` | `389`, `215`, `066`, query-коды |
 | GET | `/v1/cams/{id}/recordings/{recording_id}` | access (видимая камера) | — | `data.recording` | `389`, `215` |
 | GET | `/v1/cams/{id}/recordings/{recording_id}/file` | access \| share:record | — | **custom**: файл (`video/mp4`) | `389`, `215`, auth-коды |
@@ -535,10 +533,9 @@ HLS-сессия запускается первым запросом плейл
 | GET | `/v1/switches/bulk/{ids}` | access | — | `data.switches[]` | `215`, `269`, `132` |
 | PATCH | `/v1/switches/bulk/{ids}` | access (владелец/admin) | `data.switches[]` — i-й патч к i-му id | Bulk `002`/`004` | `189`, `385`, `215`, `269`, `132` |
 | DELETE | `/v1/switches/bulk/{ids}` | access (владелец/admin) | необязательное `{options}` или `?partial_allowed` | Bulk `009`/`012` | `189`, `215`, `269`, `132` |
-| GET | `/v1/switches/{switch_id}` | access (видимый) | — | `data.switch` | `215` |
+| GET | `/v1/switches/{switch_id}` | access (видимый) \| share:device_use (Bearer) | — | `data.switch` с `state` и `state_updated_at` из БД; для share — без `control_metadata` | `215`, auth-коды |
 | PATCH | `/v1/switches/{switch_id}` | access (владелец/admin) | `data.switch = {…}` | `002`/`007`, `data.switch` | `189`, `385`, `215`, `269` |
 | DELETE | `/v1/switches/{switch_id}` | access (владелец/admin) | — | `009`, `data.switch = {"id": n}` | `189`, `215` |
-| GET | `/v1/switches/{id}/state` | access \| share:device_use | — | `data.state = {"state": 0\|1, "state_updated_at": n}` | `215`, auth-коды |
 | POST | `/v1/switches/{id}/state` | access \| share:device_use | `data.state = {"state": 0\|1}` | `data.state = {"state", "state_updated_at"}` | `215`, `269`, `332`, auth-коды |
 
 - `POST …/state` отправляет команду устройству; при ошибке — `332`; для мастер-строки состояние применяется ко всем дочерним, для дочерней пересчитывается агрегат мастера. Для приглашённого `GET state` доступен только при видимом (`enabled=1`) выключателе; через share-токен — всегда для своего выключателя. Неизвестный `control_protocol` у выключателя → `059`.
@@ -596,6 +593,7 @@ HLS-сессия запускается первым запросом плейл
 | Метод | Путь | Права | Тело | Ответ | Ошибки |
 |---|---|---|---|---|---|
 | GET | `/v1/invitations` | access | list-query | `data.invitations[]` + `settings` | query-коды |
+| GET | `/v1/invitations/pending` | access (только входящие текущего аккаунта, включая admin) | пагинация | `data.invitations[]` + `settings` | query-коды |
 | GET | `/v1/invitations/{id}` | access (видимое) | — | `data.invitation` | `215` |
 | POST | `/v1/invitations/bulk` | access (владелец устройств/admin) | `data.invitations[]` (≤ 100) | Bulk: создание приглашений | `215`, `189`, `390`, `269`, `132` |
 | GET | `/v1/invitations/bulk/{ids}` | access | — | `data.invitations[]` без `settings` (до 100 ids) | `215`, `269`, `132` |
@@ -609,9 +607,26 @@ HLS-сессия запускается первым запросом плейл
 
 ---
 
+## 9a. Персонализация
+
+Все маршруты требуют сессию аккаунта. Избранное не выдаёт доступ к устройствам и не меняет порядок остальных плиток.
+
+| Метод | Путь | Тело | Ответ |
+|---|---|---|---|
+| GET | `/v1/favorites` | — | `data.favorites[]`: `{id, device_type, device_id, position, added_at}` только для доступных камер и выключателей |
+| POST | `/v1/favorites` | `data.favorite = {device_type, device_id}` | `data.favorite`, повтор возвращает имеющуюся запись |
+| DELETE | `/v1/favorites/{id}` | — | `data.favorite = {id}`, где `id` — ID записи избранного |
+| PUT | `/v1/favorites/order` | `data.favorite_order = {ids}` | `data.favorites[]`; переданные ID идут первыми, остальные сохраняют относительный порядок |
+| GET | `/v1/tile-layout` | — | `data.tile_layout = {home, cams, switches, connections}` с массивами сохранённых доступных ключей |
+| PUT | `/v1/tile-layout/{area}` | `data.tile_layout = {tiles}` | `data.tile_layout = {area, tiles}`; `[]` сбрасывает только указанную область |
+
+Ключи `home`: `cams`, `switches`, `connections`. В остальных областях — `cam:<id>`, `switch:<id>`, `connection:<id>` соответственно. Несохранённые элементы идут в конец в стандартном порядке. Один запрос записи порядка принимает до 1000 ключей или ID. Интерфейс редактирования находится в «Профиль → Оформление → Настроить порядок плиток». Черновик хранится только до выхода из редактора; серверные запросы записи выполняются по кнопке «Сохранить». Браузер не хранит собственную раскладку.
+
+Поля активности доступны только для чтения в обычных ответах API: камеры возвращают `last_used` / `last_used_by` (успешный PTZ) и `last_watched` / `last_watched_by` (эфир), выключатели — `last_used` / `last_used_by` (успешное управление). Время — UNIX seconds или `null`, актёр — ID пользователя или `null`. Просмотры регистрирует бэкенд через существующие маршруты прямого эфира. Фронтенд не отправляет отдельный запрос для записи просмотра.
+
 ## 10. Shares
 
-Префикс `/v1/shares`. Ключи: `share`, `shares`. Share-ссылка = запись + JWT-токен (`type`, `device_type`, `device_id`, `filename`); удаление записи **отзывает** токен.
+Префикс `/v1/sharings`. Ключи: `sharing`, `sharings`. Share-ссылка = запись + JWT-токен (`type`, `device_type`, `device_id`, `filename`); удаление записи **отзывает** токен.
 
 Объект `share` (`SharingOut`): `{"id": 7, "uid": 1, "type": "stream", "device_type": "cams", "device_id": 1, "filename": null, "updated_at": 1760000000, "added_at": 1760000000}`.
 
@@ -619,13 +634,13 @@ HLS-сессия запускается первым запросом плейл
 
 | Метод | Путь | Права | Тело | Ответ | Ошибки |
 |---|---|---|---|---|---|
-| GET | `/v1/shares` | access | list-query | `data.shares[]` + `settings` | query-коды |
-| GET | `/v1/shares/{id}` | access (своё/admin) | — | `data.share` | `215` |
-| POST | `/v1/shares/bulk` | access (владелец устройств/admin) | `data.shares[]` (≤ 100) | Bulk: создание ссылок | `392`, `215`, `189`, `269`, `389`, `132` |
-| GET | `/v1/shares/bulk/{ids}` | access | — | `data.shares[]` без `settings` (до 100 ids); токены не раскрываются | `215`, `269`, `132` |
-| POST | `/v1/shares` | access (владелец устройства/admin) | `data.share = {device_type, device_id, type, filename?, ttl_seconds?}` | `039`, `data.share = {"id", "type", "device_type", "device_id", "filename", "token", "expires_at"}` | `392`, `215`, `189`, `269`, `389` |
-| DELETE | `/v1/shares/bulk/{ids}` | access (свои/admin) | необязательный Request body с `options.partial_allowed` или `?partial_allowed` (до 100 ids) | Bulk `009`/`012` | `215`, `189`, `269`, `132` |
-| DELETE | `/v1/shares/{id}` | access (своё/admin) | — | `009`, `data.share = {"id": n}` | `215` |
+| GET | `/v1/sharings` | access | list-query | `data.sharings[]` + `settings` | query-коды |
+| GET | `/v1/sharings/{id}` | access (своё/admin) | — | `data.sharing` | `215` |
+| POST | `/v1/sharings/bulk` | access (владелец устройств/admin) | `data.sharings[]` (≤ 100) | Bulk: создание ссылок | `392`, `215`, `189`, `269`, `389`, `132` |
+| GET | `/v1/sharings/bulk/{ids}` | access | — | `data.sharings[]` без `settings` (до 100 ids); токены не раскрываются | `215`, `269`, `132` |
+| POST | `/v1/sharings` | access (владелец устройства/admin) | `data.sharing = {device_type, device_id, type, filename?, ttl_seconds?}` | `039`, `data.sharing = {"id", "type", "device_type", "device_id", "filename", "token", "expires_at"}` | `392`, `215`, `189`, `269`, `389` |
+| DELETE | `/v1/sharings/bulk/{ids}` | access (свои/admin) | необязательный Request body с `options.partial_allowed` или `?partial_allowed` (до 100 ids) | Bulk `009`/`012` | `215`, `189`, `269`, `132` |
+| DELETE | `/v1/sharings/{id}` | access (своё/admin) | — | `009`, `data.sharing = {"id": n}` | `215` |
 
 - Допустимые пары: камеры — `type` ∈ `stream|record`; выключатели — только `device_use`; иное → `392`. `type = record` требует `filename` (имя существующего файла записи камеры; иначе `215`/`389`); для остальных типов `filename` недопустим (`269`).
 - `ttl_seconds`: по умолчанию минимальный TTL конфигурации; допустимый диапазон задаётся конфигурацией `[SHARE_TOKEN_MIN_TTL_SECONDS, SHARE_TOKEN_MAX_TTL_SECONDS]` (в тестах 60..3600), вне диапазона → `392` (схема сама допускает 1..31536000). `expires_at` — unix-время истечения токена. Токен возвращается **только при создании**.
@@ -647,10 +662,10 @@ HLS-сессия запускается первым запросом плейл
 
 | Метод | Путь | Права | Тело | Ответ | Ошибки |
 |---|---|---|---|---|---|
-| GET | `/v1/cams/{cam_id}/push-settings` | access | — | `data.push_settings` | `189`, `215` |
-| PATCH | `/v1/cams/{cam_id}/push-settings` | access | `data.push_settings = {…}` | `002`/`007`, `data.push_settings` | `189`, `215`, `269` |
-| GET | `/v1/switches/{switch_id}/push-settings` | access | — | `data.push_settings` | `189`, `215` |
-| PATCH | `/v1/switches/{switch_id}/push-settings` | access | `data.push_settings = {…}` | `002`/`007`, `data.push_settings` | `189`, `215`, `269` |
+| GET | `/v1/cams/{cam_id}/push_settings` | access | — | `data.push_settings` | `189`, `215` |
+| PATCH | `/v1/cams/{cam_id}/push_settings` | access | `data.push_settings = {…}` | `002`/`007`, `data.push_settings` | `189`, `215`, `269` |
+| GET | `/v1/switches/{switch_id}/push_settings` | access | — | `data.push_settings` | `189`, `215` |
+| PATCH | `/v1/switches/{switch_id}/push_settings` | access | `data.push_settings = {…}` | `002`/`007`, `data.push_settings` | `189`, `215`, `269` |
 
 Объект (значения по умолчанию в скобках; в патче все поля необязательны):
 
@@ -675,10 +690,10 @@ HLS-сессия запускается первым запросом плейл
 
 | Метод | Путь | Права | Тело | Ответ | Ошибки |
 |---|---|---|---|---|---|
-| GET | `/v1/cams/{cam_id}/motion/events` | access (чтение камеры) | list-query | `data.motion_events[]` + `settings` | `189`, `215`, query-коды |
-| GET | `/v1/motion/events/{event_id}` | access (чтение камеры) | — | `data.motion_event` | `189`, `215` |
-| GET | `/v1/motion/events/{event_id}/photo` | access (чтение камеры) | — | **custom**: `image/jpeg` | `189`, `215` (нет события или файла) |
-| DELETE | `/v1/motion/events/{event_id}` | access (владелец/admin) | — | `009`, `data.motion_event = {"id": n}`; фото удаляется до DB-записи | `189`, `215`, `336` |
+| GET | `/v1/cams/{cam_id}/motion_events` | access (чтение камеры) | list-query | `data.motion_events[]` + `settings` | `189`, `215`, query-коды |
+| GET | `/v1/motion_events/{event_id}` | access (чтение камеры) | — | `data.motion_event` | `189`, `215` |
+| GET | `/v1/motion_events/{event_id}/photo` | access (чтение камеры) | — | **custom**: `image/jpeg` | `189`, `215` (нет события или файла) |
+| DELETE | `/v1/motion_events/{event_id}` | access (владелец/admin) | — | `009`, `data.motion_event = {"id": n}`; фото удаляется до DB-записи | `189`, `215`, `336` |
 | GET | `/v1/cams/{cam_id}/motion/status` | access (чтение камеры) | — | `data.motion = {"cam_id", "is_active"}` | `189`, `215` |
 | POST | `/v1/cams/{cam_id}/motion/start` | access (владелец/admin) | — | `000`, `data.motion = {"cam_id", "started", "is_active"}` | `189`, `215` |
 | POST | `/v1/cams/{cam_id}/motion/stop` | access (владелец/admin) | — | `000`, `data.motion = {"cam_id", "stopped", "is_active"}` | `189`, `215` |

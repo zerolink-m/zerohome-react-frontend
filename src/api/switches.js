@@ -23,8 +23,8 @@ export function flattenSwitches(items) {
   return [...byId.values()]
 }
 
-export function getSwitch(id) {
-  return request(`/switches/${id}`).then(data => data.switch)
+export function getSwitch(id, { shareToken } = {}) {
+  return request(`/switches/${id}`, { bearer: shareToken }).then(data => data.switch)
 }
 
 export function createSwitch(body, options) {
@@ -37,14 +37,6 @@ export function patchSwitch(id, body, options) {
 
 export function deleteSwitch(id) {
   return request(`/switches/${id}`, { method: 'DELETE' }).then(data => data.switch)
-}
-
-export function getSwitchState(id, { shareToken } = {}) {
-  if (shareToken) {
-    const params = new URLSearchParams({ token: encodeQueryToken(shareToken) })
-    return request(`/switches/${id}/state?${params.toString()}`, { auth: false }).then(data => data.state)
-  }
-  return request(`/switches/${id}/state`).then(data => data.state)
 }
 
 export function setSwitchState(id, state, { shareToken, ...options } = {}) {
@@ -64,9 +56,9 @@ export function openSwitch(id, { shareToken } = {}) {
 
 // Push settings for switches
 export function getSwitchPushSettings(switchId) {
-  return request(`/switches/${switchId}/push-settings`).then(data => data.push_settings)
+  return request(`/switches/${switchId}/push_settings`).then(data => data.push_settings)
 }
 
 export function patchSwitchPushSettings(switchId, body, options) {
-  return request(`/switches/${switchId}/push-settings`, { method: 'PATCH', body: wrapBody('push_settings', pushSettingsPatch(body), options) }).then(data => data.push_settings)
+  return request(`/switches/${switchId}/push_settings`, { method: 'PATCH', body: wrapBody('push_settings', pushSettingsPatch(body), options) }).then(data => data.push_settings)
 }

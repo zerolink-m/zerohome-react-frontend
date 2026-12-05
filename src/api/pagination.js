@@ -1,6 +1,6 @@
 // Общий хелпер построения query-строки для offset/limit/search_method/search_column/search
 
-// Серверный default limit — 25, у motion/events — 50.
+// Серверный default limit — 25, у motion_events — 50.
 export const DEFAULT_OFFSET = 0
 export const DEFAULT_LIMIT = 25
 export const LIMIT_MIN = 1

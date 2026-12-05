@@ -36,7 +36,7 @@ export const bulkResources = {
     example: { device_type: 'cams', device_id: 1, email: 'guest@example.test' },
   },
   shares: {
-    label: 'Ссылки', list: shares.listShares, get: shares.getSharesBulk, create: shares.createSharesBulk,
+    wireKey: 'sharings', label: 'Ссылки', list: shares.listShares, get: shares.getSharesBulk, create: shares.createSharesBulk,
     getOne: shares.getShare, remove: shares.deleteSharesBulk, canWrite: (row, auth) => own(row.uid, auth),
     removeLabel: 'Отозвать', example: { device_type: 'cams', device_id: 1, type: 'stream', ttl_seconds: 3600 },
   },

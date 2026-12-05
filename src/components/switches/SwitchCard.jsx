@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router'
 import DashCard from '../DashCard'
-import { setSwitchState } from '../../api/switches'
+import { useSwitchControl } from '../../hooks/useSwitchControl'
 import { ApiError } from '../../api/client'
 import { CODES } from '../../api/codes'
 import { describeDeviceError, supportsSwitchState } from '../../utils/deviceAccess'
@@ -91,35 +91,25 @@ function ToggleButton({ state, label, onToggle, sending, large }) {
 export default function SwitchCard({ switchItem }) {
   const toast = useToast()
   const [hover, setHover] = useState(false)
-  const [localState, setLocalState] = useState(null)
-  const [sending, setSending] = useState(false)
-  const currentSnapshot = localState?.source === switchItem
-  const localIsNewer = localState?.updatedAt != null && switchItem.state_updated_at != null &&
-    localState.updatedAt > switchItem.state_updated_at
-  const state = localState && (sending || currentSnapshot || localIsNewer)
-    ? localState.value
-    : Number(Boolean(switchItem.state))
   const isSkud = switchItem.control_protocol === SKUD_PROTOCOL
+  const supportsState = supportsSwitchState(switchItem.control_protocol)
+  const { data, loading, sending, pendingState, writeState, isCurrent } =
+    useSwitchControl(switchItem.id, undefined, supportsState ? switchItem : null)
+  const state = Number(Boolean(pendingState ?? data?.state))
+  const busy = loading || sending
   const highlighted = switchItem.enabled || (!isSkud && state === 1)
 
   async function toggle() {
-    if (sending) return
-    const next = state ? 0 : 1
-    const previous = localState
-    setSending(true)
-    setLocalState({ source: switchItem, value: next })
-    try {
-      const data = await setSwitchState(switchItem.id, next)
-      setLocalState({ source: switchItem, value: Number(Boolean(data.state)), updatedAt: data.state_updated_at })
-    } catch (e) {
-      setLocalState(previous)
-      if (e instanceof ApiError && e.code === CODES.SERVER_ERROR) {
-        toast.error('Устройство не отвечает')
-      } else {
-        toast.error(describeDeviceError(e, 'Управление выключателем недоступно: устройство не найдено или доступ закрыт.'))
-      }
-    } finally {
-      setSending(false)
+    if (busy) return
+    const outcome = await writeState(state ? 0 : 1)
+    if (!outcome || !isCurrent()) return
+    const { error, result } = outcome
+    if (error instanceof ApiError && error.code === CODES.SERVER_ERROR) {
+      toast.error('Устройство не отвечает')
+    } else if (error) {
+      toast.error(describeDeviceError(error, 'Управление выключателем недоступно: устройство не найдено или доступ закрыт.'))
+    } else if (result?.state !== 0 && result?.state !== 1) {
+      toast.error('Не удалось подтвердить состояние устройства.')
     }
   }
 
@@ -156,12 +146,12 @@ export default function SwitchCard({ switchItem }) {
 
       {isSkud ? (
         <OpenSwitchButton switchItem={switchItem} fullWidth />
-      ) : supportsSwitchState(switchItem.control_protocol) ? (
+      ) : supportsState ? (
         <ToggleButton
           state={state}
           label={switchItem.name || `#${switchItem.id}`}
           onToggle={toggle}
-          sending={sending}
+          sending={busy}
           large={!Array.isArray(switchItem.control_metadata?.dp_codes) || switchItem.control_metadata.dp_codes.length <= 1}
         />
       ) : <p style={{ fontSize: 12, color: colors.white[4] }}>Управление не поддерживается</p>}

@@ -27,7 +27,9 @@ import { customFormToControlmeta, controlmetaToCustomForm } from '../utils/contr
 import { colors } from '../styles/tokens'
 import { canManageDevice, describeDeviceError, supportsSwitchState } from '../utils/deviceAccess'
 import { formatUnixTs } from '../utils/format'
+import DeviceActivity from '../components/DeviceActivity'
 import { useLoadGate } from '../hooks/useLoadGate'
+import { useSwitchControl } from '../hooks/useSwitchControl'
 import PageLoader from '../components/PageLoader'
 
 const TABS = [
@@ -63,6 +65,8 @@ function SwitchDetails({ id, uid, role }) {
   const location = useLocation()
   const preview = findDevicePreview(uid, 'switches', id, location.state)
   const [switchItem, setSwitchItem] = useState(null)
+  const [activity, setActivity] = useState(null)
+  const { key: controlKey, commandVersion, isCurrent } = useSwitchControl(id)
   const displaySwitch = switchItem ?? preview
   const [loading, setLoading] = useState(true)
   const gate = useLoadGate(loading)
@@ -110,6 +114,19 @@ function SwitchDetails({ id, uid, role }) {
     return () => { active = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, uid])
+
+  useEffect(() => {
+    if (!commandVersion) return
+    let active = true
+    // Command envelopes don't include activity. Refresh it without resetting editable fields.
+    getSwitch(id).then(device => {
+      if (!active || !isCurrent() || !device || !Object.hasOwn(device, 'last_used')) return
+      setActivity({ controlKey, last_used: device.last_used, last_used_by: device.last_used_by })
+    }).catch(() => {
+      // A follow-up read failure does not invalidate a successful command.
+    })
+    return () => { active = false }
+  }, [commandVersion, controlKey, id, isCurrent])
 
   async function toggleEnabled() {
     if (!canEdit) return
@@ -188,6 +205,9 @@ function SwitchDetails({ id, uid, role }) {
   if (gate.busy) return <PageLoader gate={gate} />
   if (!switchItem) return null
 
+  const activityDevice = activity?.controlKey === controlKey &&
+    (activity.last_used ?? -Infinity) >= (switchItem.last_used ?? -Infinity) ? activity : switchItem
+
   return (
     <div>
       <div
@@ -207,6 +227,7 @@ function SwitchDetails({ id, uid, role }) {
           <span style={{ fontSize: 12, color: colors.white[3] }}>
             id: {switchItem.id} · {isSkud ? 'СКУД Ufanet' : switchItem.control_protocol}
           </span>
+          <DeviceActivity device={activityDevice} />
         </div>
         <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
           <Button onClick={() => navigate('/#switches')}>← к списку</Button>
@@ -233,7 +254,7 @@ function SwitchDetails({ id, uid, role }) {
           {isSkud ? (
             <OpenSwitchButton key={switchItem.id} switchItem={switchItem} />
           ) : supportsSwitchState(switchItem.control_protocol) ? (
-            <StateToggle switchId={switchItem.id} large={!Array.isArray(switchItem.control_metadata?.dp_codes) || switchItem.control_metadata.dp_codes.length <= 1} />
+            <StateToggle switchId={switchItem.id} initialData={switchItem} large={!Array.isArray(switchItem.control_metadata?.dp_codes) || switchItem.control_metadata.dp_codes.length <= 1} />
           ) : <p style={{ fontSize: 13, color: colors.white[4] }}>Управление не поддерживается</p>}
         </DashCard>
 
