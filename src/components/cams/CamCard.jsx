@@ -4,10 +4,7 @@ import DashCard from '../DashCard'
 import Spinner from '../Spinner'
 import Button from '../Button'
 import Pill from '../Pill'
-import { isUfanetCamera } from '../../api/cams'
-import { getValidAccessToken } from '../../api/client'
-import { chooseMediaServer } from '../../api/endpoints'
-import { timedFetch } from '../../utils/timingsLog'
+import { fetchCameraSnapshot, isUfanetCamera } from '../../api/cams'
 import { getState } from '../../api/authStore'
 import { sanitizeSnapshot } from '../../api/snapshots'
 
@@ -31,35 +28,15 @@ export default function CamCard({ cam }) {
 
     const fetchSnapshot = async () => {
       try {
-        // Токен может ещё обновляться фоном (интерфейс открывается сразу) — ждём его.
-        const token = await getValidAccessToken()
-        if (controller.signal.aborted) return
-        if (!token) {
-          setImageError('Войдите в аккаунт, чтобы загрузить снимок')
-          return
-        }
-
-        const response = await timedFetch(`${chooseMediaServer()}/cams/${cam.id}/snapshot`, {
-          signal: controller.signal,
-          headers: {
-            'Authorization': `Bearer ${token}`,
-          },
-        })
-
-        if (controller.signal.aborted) return
-        if (!response.ok) {
-          setImageError(response.status === 403 || response.status === 404
-            ? 'Снимок недоступен'
-            : 'Не удалось загрузить снимок')
-          return
-        }
-
-        const blob = await response.blob()
+        const blob = await fetchCameraSnapshot(cam.id, controller.signal)
         if (controller.signal.aborted) return
         objectUrl = URL.createObjectURL(blob)
         setImageSrc(objectUrl)
-      } catch {
-        if (!controller.signal.aborted) setImageError('Не удалось загрузить снимок')
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setImageError([403, 404].includes(error.httpStatus) && error.details != null
+            ? 'Снимок недоступен' : 'Не удалось загрузить снимок')
+        }
       }
     }
 

@@ -12,16 +12,15 @@ import { getBaseUrl, markServerFailed, selectServer, servers } from './endpoints
 export { getBaseUrl }
 
 const HOST_TIMEOUT_MS = 9000
-const PROXY_FAIL = new Set([502, 503, 504])
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 
 async function parseEnvelope(response) {
   const json = await response.json().catch(() => null)
-  return json && typeof json === 'object' && 'code' in json ? json : null
+  return json && typeof json.code === 'string' && /^\d{3}$/.test(json.code) ? json : null
 }
 
 // A server hint pins an operation to that HTTP endpoint (e.g. configuration fetched for a media attempt).
-async function hostFetch(path, init, { expectJson = true, base } = {}) {
+async function hostFetch(path, init, { expectJson = true, expectImage = false, base } = {}) {
   const method = (init.method || 'GET').toUpperCase()
   const safe = SAFE_METHODS.has(method)
   const attempted = new Set()
@@ -33,22 +32,32 @@ async function hostFetch(path, init, { expectJson = true, base } = {}) {
     const address = base || selectServer('http', { exclude: attempted })?.address
     if (!address || attempted.has(address)) break
     attempted.add(address)
+    const signal = init.signal
+    if (signal?.aborted) throw signal.reason
     const controller = new AbortController()
+    const abort = () => controller.abort(signal.reason)
+    signal?.addEventListener('abort', abort, { once: true })
     const timer = setTimeout(() => controller.abort(), HOST_TIMEOUT_MS)
     try {
       const res = await apiFetch(`${address}${path}`, { ...init, signal: controller.signal })
-      const json = expectJson || PROXY_FAIL.has(res.status) ? await parseEnvelope(expectJson ? res : res.clone()) : null
-      // Application failures, including a CursedAPI 502, don't mean that the host is down.
-      const transportFailure = !json && (PROXY_FAIL.has(res.status) || (expectJson && res.ok))
-      if (!transportFailure) return { res, json }
-      lastResponse = { res, json }
+      const binary = !expectJson && res.ok && (!expectImage || (res.status === 200 && /^image\//i.test(res.headers.get('Content-Type') || '')))
+      const blob = binary ? await res.blob() : null
+      const json = binary ? null : await parseEnvelope(res)
+      if (signal?.aborted) throw signal.reason
+      // A valid API rejection (including a CursedAPI 502) must not be retried on another host.
+      if (blob?.size || (json && (expectJson || !res.ok || !isSuccess(json.code)))) return { res, json, blob }
+      lastResponse = { res, json: null, blob: null }
       markServerFailed(address, 'http')
       if (!safe || base) return lastResponse
     } catch (error) {
+      if (signal?.aborted) throw signal.reason
       lastError = error
       markServerFailed(address, 'http')
       if (!safe || base) throw error
-    } finally { clearTimeout(timer) }
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', abort)
+    }
   }
   if (lastResponse) return lastResponse
   throw lastError ?? new Error('No available HTTP server in SERVERS')
@@ -296,7 +305,7 @@ export async function request(path, { method = 'GET', body, auth = true, allowNo
 
 // GET бинарного ресурса (изображение и т.п.) с заголовком Authorization — для эндпоинтов,
 // которые не принимают ?token=. Возвращает Blob; ошибки приходят обычным конвертом.
-export async function fetchAuthorizedBlob(path, { range, ifRange, _isRetry = false } = {}) {
+export async function fetchAuthorizedBlob(path, { range, ifRange, signal, expectImage = false, _isRetry = false } = {}) {
   try {
     await ensureValidAccessToken()
   } catch {
@@ -305,27 +314,28 @@ export async function fetchAuthorizedBlob(path, { range, ifRange, _isRetry = fal
   const token = getAccessToken()
   let res
   const net = trackRequest()
-  let json
+  let json, blob
   try {
     try {
       const headers = {}
       if (token) headers.Authorization = `Bearer ${token}`
       if (range != null) headers.Range = range
       if (ifRange != null) headers['If-Range'] = ifRange
-      ;({ res, json } = await hostFetch(path, { headers }, { expectJson: false }))
-    } catch {
+      ;({ res, json, blob } = await hostFetch(path, { headers, signal }, { expectJson: false, expectImage }))
+    } catch (error) {
+      if (signal?.aborted) throw error
       throw new ApiError(CODES.SERVER_ERROR, 'Не удалось связаться с сервером', 0)
     }
     net.responded()
-    if (res.ok) return await res.blob()
-    json ??= await res.json().catch(() => null)
+    if (blob) return blob
+    if (!json) throw new ApiError(CODES.SERVER_ERROR, 'Некорректный ответ сервера', res.status)
   } finally {
     net.end()
   }
   const code = json?.code ?? CODES.SERVER_ERROR
   if (res.status === 401 && isSessionDead(code)) {
     if (!_isRetry && getAccessToken() && getAccessToken() !== token) {
-      return fetchAuthorizedBlob(path, { range, ifRange, _isRetry: true })
+      return fetchAuthorizedBlob(path, { range, ifRange, signal, expectImage, _isRetry: true })
     }
     if (token) clear(token)
   }

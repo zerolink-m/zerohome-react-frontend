@@ -23,7 +23,7 @@ export function parseServers(raw) {
     const address = relative ? (path || '/') : `${url.origin}${path}`
     if (seen.has(address)) invalid(`${label}.address is duplicated`)
     seen.add(address)
-    const { supported, priority = 0, weight = 1 } = item
+    const { supported = PROTOCOLS, priority = 0, weight = 1 } = item
     if (!Array.isArray(supported) || !supported.length || supported.some(protocol => !PROTOCOLS.includes(protocol))) invalid(`${label}.supported must contain http or websocket`)
     if (!Number.isSafeInteger(priority) || priority < 0) invalid(`${label}.priority must be a non-negative integer`)
     if (!Number.isSafeInteger(weight) || weight < 1 || weight > 10000) invalid(`${label}.weight must be an integer between 1 and 10000`)

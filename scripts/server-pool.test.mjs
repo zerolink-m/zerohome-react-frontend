@@ -58,6 +58,20 @@ test('root-relative paths follow the page origin and do not duplicate resolved s
   }
 })
 
+test('omitted supported defaults to HTTP and WebSocket regardless of the path', () => {
+  const parsed = parseServers(JSON.stringify({ strategy: 'round-robin', servers: [
+    { address: 'https://a.example.test/not-v1' },
+    { address: B, supported: ['http'] },
+  ] }))
+  assert.deepEqual(parsed.servers[0].supported, ['http', 'websocket'])
+  assert.deepEqual(parsed.servers[1].supported, ['http'])
+  const pool = createServerPool(parsed)
+  assert.equal(pool.select('websocket').address, 'https://a.example.test/not-v1')
+  pool.fail('https://a.example.test/not-v1', 'websocket')
+  assert.equal(pool.select('websocket'), null)
+  assert.throws(() => parseServers(JSON.stringify({ strategy: 'round-robin', servers: [{ address: A, supported: null }] })), /supported/)
+})
+
 test('invalid server configuration fails without exposing its contents', () => {
   for (const raw of [undefined, '{', '{}', JSON.stringify({ strategy: 'weighted-round-robin', servers: [
     { address: 'https://private:secret@example.test/v1', supported: ['http'] },

@@ -1,4 +1,4 @@
-import { request, getBaseUrl, encodeQueryToken, wrapBody, omitNull } from './client'
+import { request, getBaseUrl, encodeQueryToken, fetchAuthorizedBlob, wrapBody, omitNull } from './client'
 import { buildQuery, normalizeList, LIMIT_MAX } from './pagination'
 import { getAccessToken } from './authStore'
 import { bulkResource } from './bulk'
@@ -102,6 +102,10 @@ export function stopMotionDetection(camId) {
 }
 
 // Snapshot
+export function fetchCameraSnapshot(camId, signal) {
+  return fetchAuthorizedBlob(`/cams/${camId}/snapshot`, { signal, expectImage: true })
+}
+
 export function snapshotUrl(camId, token = getAccessToken()) {
   return mediaUrl(`/cams/${camId}/snapshot`, token)
 }

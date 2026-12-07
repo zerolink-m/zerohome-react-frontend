@@ -462,6 +462,48 @@ test('ZeroCams API adapters use documented paths, auth and request envelopes', a
       assert.ok(streaming.webrtcWsUrl(7, publicToken).startsWith('wss://front.example.test/v1/'))
     })
 
+    await t.test('object lists and camera images move to the next HTTP server on malformed responses', async () => {
+      const pool = await api('endpoints')
+      const { listCams, fetchCameraSnapshot } = await api('cams')
+      const hosts = ['stream', 'main', 'front'].map(name => `${name}.example.test`)
+      const reset = () => {
+        hosts.forEach(host => pool.markServerRecovered(`https://${host}/v1`, 'http'))
+        calls = []
+      }
+      reset()
+      reply = ({ url }) => url.hostname === hosts[0]
+        ? new Response('<h1>Not found</h1>', { status: 404 }) : json({ cams: [], settings: { total: 0 } })
+      assert.deepEqual((await listCams()).items, [])
+      assert.deepEqual(calls.map(call => call.url.hostname), hosts.slice(0, 2))
+
+      reset()
+      reply = ({ url }) => {
+        if (url.hostname === hosts[0]) throw new TypeError('network failure')
+        if (url.hostname === hosts[1]) return new Response('<html>upstream error</html>')
+        return new Response('test image', { headers: { 'Content-Type': 'image/jpeg' } })
+      }
+      assert.equal(await (await fetchCameraSnapshot(7)).text(), 'test image')
+      assert.deepEqual(calls.map(call => call.url.hostname), hosts)
+      assert.ok(calls.every(call => call.url.pathname === '/v1/cams/7/snapshot' && !call.url.search && call.headers.get('Authorization') === `Bearer ${session}`))
+
+      reset()
+      reply = () => json(null, '215', 404)
+      await assert.rejects(fetchCameraSnapshot(7), { code: '215', httpStatus: 404 })
+      assert.equal(calls.length, 1)
+
+      reset()
+      reply = () => new Response(null, { headers: { 'Content-Type': 'image/jpeg' } })
+      await assert.rejects(fetchCameraSnapshot(7), /Некорректный ответ/)
+      assert.deepEqual(calls.map(call => call.url.hostname), hosts)
+
+      reset()
+      const controller = new AbortController()
+      reply = () => { controller.abort(); throw new TypeError('aborted') }
+      await assert.rejects(fetchCameraSnapshot(7, controller.signal), { name: 'AbortError' })
+      assert.equal(calls.length, 1)
+      assert.equal(pool.getHostState().onBackup, false)
+    })
+
     const file = process.env.ZEROCAMS_OPENAPI_FILE
     if (file) await t.test('every operation in the supplied OpenAPI has a tested adapter', async () => {
       const spec = JSON.parse(await readFile(file, 'utf8'))
