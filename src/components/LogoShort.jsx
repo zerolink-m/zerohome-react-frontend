@@ -16,7 +16,7 @@ export default function LogoShort({ height = 24, className, style }) {
       role="img"
       aria-label="ZH"
       height={height}
-      width="auto"
+      width={height * (88 / 56)}
       className={className}
       style={style}
     >

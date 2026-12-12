@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useOutletContext } from 'react-router'
 import { useAuth } from '../context/AuthContext'
 import GlassCard from '../components/GlassCard'
@@ -18,6 +18,11 @@ export default function RegisterPage() {
   const [form, setForm] = useState(EMPTY)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
+  const errorRef = useRef(null)
+
+  useEffect(() => {
+    if (error && !loading) errorRef.current?.focus()
+  }, [error, loading])
 
   function update(field, value) {
     setForm((f) => ({ ...f, [field]: value }))
@@ -25,6 +30,7 @@ export default function RegisterPage() {
 
   async function handleSubmit(e) {
     e.preventDefault()
+    if (loading) return
     setError('')
     setLoading(true)
     setAuthenticating?.(true)
@@ -32,7 +38,7 @@ export default function RegisterPage() {
       await register(form)
       navigate('/setup', { replace: true, state: { afterLogin: true, returnTo: '/' } })
     } catch (e) {
-      setError(e.message)
+      setError(e?.message || 'Не удалось зарегистрироваться. Попробуйте ещё раз.')
     } finally {
       setLoading(false)
       setAuthenticating?.(false)
@@ -57,14 +63,16 @@ export default function RegisterPage() {
           <LogoFull height={40} style={{ maxWidth: '100%', height: 'auto' }} />
         </div>
         <form onSubmit={handleSubmit}>
-          <InputField label="Имя" value={form.name} onChange={(e) => update('name', e.target.value)} />
-          <InputField label="Фамилия" value={form.surname} onChange={(e) => update('surname', e.target.value)} />
+          {error && <div ref={errorRef} tabIndex={-1} role="alert" style={{ ...T.errorBox, marginBottom: 20 }}>{error}</div>}
+          <InputField label="Имя" value={form.name} onChange={(e) => update('name', e.target.value)} required />
+          <InputField label="Фамилия" value={form.surname} onChange={(e) => update('surname', e.target.value)} required />
           <InputField
             label="Email"
             type="email"
             value={form.email}
             onChange={(e) => update('email', e.target.value)}
             autoComplete="email"
+            required
           />
           <InputField
             label="Пароль"
@@ -72,8 +80,8 @@ export default function RegisterPage() {
             value={form.password}
             onChange={(e) => update('password', e.target.value)}
             autoComplete="new-password"
+            required
           />
-          {error && <div role="alert" style={{ ...T.errorBox, marginBottom: 20 }}>{error}</div>}
           <Button variant="accent" type="submit" loading={loading} style={{ width: '100%' }}>
             Зарегистрироваться
           </Button>

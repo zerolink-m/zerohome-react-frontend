@@ -19,6 +19,7 @@ import Toggle from '../components/Toggle'
 import ConfirmDialog from '../components/ConfirmDialog'
 import ConnectionCredentials, {
   CONNECTION_PROVIDERS,
+  TUYA_PROVIDER,
   connectionCredentialsFromMeta,
   connectionCredentialsToMeta,
 } from '../components/connections/ConnectionCredentials'
@@ -46,6 +47,11 @@ export default function ConnectionDetailPage() {
   const [credentials, setCredentials] = useState({})
   const [savingMeta, setSavingMeta] = useState(false)
   const [confirmMeta, setConfirmMeta] = useState(false)
+  const isTuya = connection?.provider === TUYA_PROVIDER
+  const originalCredentials = isTuya ? connectionCredentialsFromMeta(TUYA_PROVIDER, connection.meta ?? undefined) : null
+  const tuyaMetaChanged = isTuya && ['access_id', 'endpoint', 'tuya_uid'].some(
+    (key) => credentials[key] !== originalCredentials[key],
+  )
 
   const [syncing, setSyncing] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -93,8 +99,20 @@ export default function ConnectionDetailPage() {
     }
   }
 
-  async function handleSaveMeta() {
+  function handleRequestSaveMeta(e) {
+    e.preventDefault()
     if (!canManage || savingMeta) return
+    if (isTuya && !credentials.access_secret.trim()) {
+      if (tuyaMetaChanged) toast.error('Для изменения учётных данных введите Access secret')
+      else toast.info('Учётные данные не изменились')
+      return
+    }
+    setConfirmMeta(true)
+  }
+
+  async function handleSaveMeta() {
+    // PATCH replaces meta in full; the API does not return the stored secret.
+    if (!canManage || savingMeta || (isTuya && !credentials.access_secret.trim())) return
     const meta = connectionCredentialsToMeta(connection.provider, credentials)
     setSavingMeta(true)
     try {
@@ -221,13 +239,14 @@ export default function ConnectionDetailPage() {
             >
               Учётные данные ({providerLabel})
             </div>
-            <form onSubmit={(event) => { event.preventDefault(); setConfirmMeta(true) }}>
+            <form onSubmit={handleRequestSaveMeta}>
               <ConnectionCredentials
                 key={connection.id}
                 provider={connection.provider}
                 value={credentials}
                 onChange={setCredentials}
                 editing
+                tuyaMetaChanged={tuyaMetaChanged}
                 disabled={savingMeta}
               />
               <Button variant="accent" type="submit" loading={savingMeta}>

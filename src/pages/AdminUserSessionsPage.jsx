@@ -21,9 +21,12 @@ export default function AdminUserSessionsPage() {
   const navigate = useNavigate()
   const [user, setUser] = useState(null)
   const [filter, setFilter] = useState({ offset: 0, limit: DEFAULT_LIMIT })
-  const [data, setData] = useState({ items: [], total: 0 })
-  const [loading, setLoading] = useState(true)
-  const gate = useLoadGate(loading)
+  const [attempt, setAttempt] = useState(0)
+  const [result, setResult] = useState(null)
+  // Only render results for the current request, including before its effect runs.
+  const current = result?.userId === userId && result?.filter === filter && result?.attempt === attempt ? result : null
+  const data = current?.data
+  const gate = useLoadGate(!current, current?.error)
 
   useEffect(() => {
     getUser(userId)
@@ -35,27 +38,27 @@ export default function AdminUserSessionsPage() {
   useEffect(() => {
     let cancelled = false
     async function load() {
-      setLoading(true)
       try {
-        const res = await listSessions(userId, filter)
-        if (!cancelled) setData(res)
+        const data = await listSessions(userId, filter)
+        if (!cancelled) setResult({ userId, filter, attempt, data })
       } catch (e) {
-        if (!cancelled) toast.error(e.message)
-      } finally {
-        if (!cancelled) setLoading(false)
+        if (!cancelled) setResult({ userId, filter, attempt, error: e?.message || 'Не удалось загрузить сессии.' })
       }
     }
     load()
     return () => {
       cancelled = true
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [userId, filter])
+  }, [userId, filter, attempt])
 
   async function handleRevoke(id) {
     try {
       await deleteSession(userId, id)
-      setData((d) => ({ ...d, items: d.items.filter((s) => s.id !== id), total: d.total - 1 }))
+      setResult((result) => {
+        if (result?.userId !== userId || !result.data?.items.some((s) => s.id === id)) return result
+        const { data } = result
+        return { ...result, data: { ...data, items: data.items.filter((s) => s.id !== id), total: data.total - 1 } }
+      })
       toast.success('Сессия отозвана')
     } catch (e) {
       toast.error(e.message)
@@ -81,11 +84,22 @@ export default function AdminUserSessionsPage() {
       <SearchBar
         columns={SEARCH_COLUMNS.sessions}
         labels={SEARCH_COLUMN_LABELS.sessions}
+        appliedFilter={filter}
         onSearch={(patch) => setFilter((f) => ({ ...f, offset: 0, ...patch }))}
       />
 
       {gate.busy ? (
-        <PageLoader gate={gate} />
+        <PageLoader gate={gate} onRetry={() => setAttempt((n) => n + 1)} />
+      ) : data.items.length === 0 ? (
+        <DashCard style={{ padding: 16 }}>
+          <div role="status">
+            {data.total > 0
+              ? 'На этой странице нет сессий.'
+              : filter.search
+                ? 'По вашему запросу сессии не найдены. Измените запрос или сбросьте поиск.'
+                : 'У пользователя нет сессий.'}
+          </div>
+        </DashCard>
       ) : (
         <div style={{ display: 'grid', gap: 12 }}>
           {data.items.map((s) => (
@@ -114,12 +128,14 @@ export default function AdminUserSessionsPage() {
         </div>
       )}
 
-      <Pagination
-        offset={filter.offset}
-        limit={filter.limit}
-        total={data.total}
-        onChange={(patch) => setFilter((f) => ({ ...f, ...patch }))}
-      />
+      <div hidden={gate.busy}>
+        <Pagination
+          offset={filter.offset}
+          limit={filter.limit}
+          total={data?.total ?? 0}
+          onChange={(patch) => setFilter((f) => ({ ...f, ...patch }))}
+        />
+      </div>
     </div>
   )
 }

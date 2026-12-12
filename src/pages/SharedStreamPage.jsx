@@ -4,7 +4,7 @@ import VideoStreamUniversal from '../components/cams/VideoStreamUniversal'
 import PTZControl from '../components/cams/PTZControl'
 import DashCard from '../components/DashCard'
 import { useIsMobile } from '../hooks/useIsMobile'
-import { colors } from '../styles/tokens'
+import SharedPageLayout from './SharedPageLayout'
 
 export default function SharedStreamPage() {
   const { camId } = useParams()
@@ -13,35 +13,18 @@ export default function SharedStreamPage() {
   const isMobile = useIsMobile()
   const [ptzUnsupported, setPtzUnsupported] = useState(false)
 
-  if (!token) {
-    return (
-      <div style={centerStyle}>
-        <div style={{ fontSize: 13, color: colors.white[4] }}>Ссылка недействительна</div>
-      </div>
-    )
-  }
+  if (!token) return <SharedPageLayout />
 
   return (
-    <div style={centerStyle}>
-      <div style={{ width: '100%', maxWidth: 900, display: 'grid', gap: 24 }}>
-        <VideoStreamUniversal camId={camId} authToken={token}>
-          {!isMobile && <PTZControl camId={camId} authToken={token} onUnsupported={() => setPtzUnsupported(true)} />}
-        </VideoStreamUniversal>
-        {isMobile && !ptzUnsupported && (
-          <DashCard>
-            <PTZControl camId={camId} authToken={token} onUnsupported={() => setPtzUnsupported(true)} />
-          </DashCard>
-        )}
-      </div>
-    </div>
+    <SharedPageLayout maxWidth={900}>
+      <VideoStreamUniversal camId={camId} authToken={token} publicShare>
+        {!isMobile && <PTZControl camId={camId} authToken={token} onUnsupported={() => setPtzUnsupported(true)} />}
+      </VideoStreamUniversal>
+      {isMobile && !ptzUnsupported && (
+        <DashCard>
+          <PTZControl camId={camId} authToken={token} onUnsupported={() => setPtzUnsupported(true)} />
+        </DashCard>
+      )}
+    </SharedPageLayout>
   )
-}
-
-const centerStyle = {
-  minHeight: '100vh',
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  padding: 16,
-  background: '#05070d',
 }

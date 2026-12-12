@@ -1,3 +1,4 @@
+import { useId } from 'react'
 import InputField from '../InputField'
 import SelectField from '../SelectField'
 import Button from '../Button'
@@ -16,6 +17,12 @@ export const DEFAULT_RESPONSE = { path: '', mapText: '{\n  "true": 1,\n  "false"
 
 // value: { request: { url, method, headers: [{key,value}], body }, response: { path, mapText } | null }
 export default function CustomActionEditor({ label, value, onChange }) {
+  const prefix = useId()
+  const headingId = `${prefix}-heading`
+  const bodyId = `${prefix}-body`
+  const responseId = `${prefix}-response`
+  const responseLabelId = `${prefix}-response-label`
+  const mapId = `${prefix}-map`
   const request = value.request
 
   function updateRequest(field, val) {
@@ -46,6 +53,7 @@ export default function CustomActionEditor({ label, value, onChange }) {
   return (
     <div style={{ marginBottom: 20 }}>
       <div
+        id={headingId}
         style={{
           fontSize: 11,
           color: colors.white[3],
@@ -119,10 +127,12 @@ export default function CustomActionEditor({ label, value, onChange }) {
 
       {request.method !== 'GET' && (
         <div style={{ marginBottom: 16 }}>
-          <label style={{ display: 'block', fontSize: 12, color: colors.white[4], marginBottom: 6 }}>
+          <label id={`${bodyId}-label`} htmlFor={bodyId} style={{ display: 'block', fontSize: 12, color: colors.white[4], marginBottom: 6 }}>
             Тело запроса
           </label>
           <textarea
+            id={bodyId}
+            aria-labelledby={`${bodyId}-label ${headingId}`}
             value={request.body}
             onChange={(e) => updateRequest('body', e.target.value)}
             rows={3}
@@ -144,10 +154,10 @@ export default function CustomActionEditor({ label, value, onChange }) {
       <Divider />
 
       <div style={{ marginBottom: 16 }}>
-        <label style={{ display: 'block', fontSize: 12, color: colors.white[4], marginBottom: 6 }}>
+        <label id={responseLabelId} htmlFor={responseId} style={{ display: 'block', fontSize: 12, color: colors.white[4], marginBottom: 6 }}>
           Проверять ответ устройства
         </label>
-        <Toggle checked={!!value.response} onChange={toggleResponse} />
+        <Toggle id={responseId} aria-labelledby={`${responseLabelId} ${headingId}`} checked={!!value.response} onChange={toggleResponse} />
       </div>
 
       {value.response && (
@@ -159,10 +169,12 @@ export default function CustomActionEditor({ label, value, onChange }) {
             placeholder="json://body/result/status"
           />
           <div style={{ marginBottom: 16 }}>
-            <label style={{ display: 'block', fontSize: 12, color: colors.white[4], marginBottom: 6 }}>
+            <label id={`${mapId}-label`} htmlFor={mapId} style={{ display: 'block', fontSize: 12, color: colors.white[4], marginBottom: 6 }}>
               Карта значений → состояние (JSON, строка → 0|1)
             </label>
             <textarea
+              id={mapId}
+              aria-labelledby={`${mapId}-label ${headingId}`}
               value={value.response.mapText}
               onChange={(e) => updateResponse('mapText', e.target.value)}
               rows={5}

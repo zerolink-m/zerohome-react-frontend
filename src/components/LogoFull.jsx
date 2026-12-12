@@ -22,7 +22,7 @@ export default function LogoFull({ height = 20, className, style }) {
       role="img"
       aria-label="ZeroHome"
       height={height}
-      width="auto"
+      width={height * (376 / 56)}
       className={className}
       style={style}
     >

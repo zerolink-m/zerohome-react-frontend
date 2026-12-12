@@ -23,6 +23,7 @@ const help = { color: 'var(--muted-text)', fontSize: '0.8125rem', lineHeight: 1.
 const touch = { minHeight: 44 }
 const byId = row => String(row.id)
 const shareKinds = { record: 'Запись', stream: 'Трансляция', device_use: 'Выключатель' }
+const deviceLabels = new Map([['cams', 'Камера'], ['switches', 'Выключатель'], ['connections', 'Соединение']])
 
 function titleFor(row, type) {
   const title = type === 'shares' ? shareKinds[row.type] : type === 'sessions' ? row.ua : row.name || row.email
@@ -31,7 +32,7 @@ function titleFor(row, type) {
 
 function rowDescription(row) {
   const fields = [`#${row.id}`, row.email, row.provider || row.control_protocol || row.protocol]
-  if (row.device_type && row.device_id != null) fields.push(`${row.device_type === 'cams' ? 'Камера' : 'Выключатель'} #${row.device_id}`)
+  if (row.device_type && row.device_id != null) fields.push(`${deviceLabels.get(row.device_type) ?? 'Устройство'} #${row.device_id}`)
   if (row.uid != null) fields.push(`Пользователь #${row.uid}`)
   if (row.status) fields.push(({ pending: 'Ожидает ответа', accepted: 'Принято' })[row.status] || row.status)
   if (row.enabled != null) fields.push(row.enabled ? 'Включено' : 'Отключено')

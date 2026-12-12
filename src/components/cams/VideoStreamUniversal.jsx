@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState, useRef, useCallback, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useState, useRef, useCallback, useSyncExternalStore, useId } from 'react'
 import { getSupportedStreams, getSupportedStreamsRetryDelay } from '../../api/streaming'
 import { getCam } from '../../api/cams'
 import { getAccessToken, subscribe as subscribeToAuth } from '../../api/authStore'
@@ -47,19 +47,21 @@ const makeFormat = (list, key) =>
 // Универсальный видео стрим с автоматическим выбором формата
 // Приоритеты: предпочитаемый протокол из настроек > остальные по умолчанию (WebRTC > HLS > fMP4)
 // latencyOverlay — показывать задержку поверх видео (в сетке multi-view), а не над окном.
-export default function VideoStreamUniversal({ camId, authToken, children, latencyOverlay = false }) {
+export default function VideoStreamUniversal({ camId, authToken, children, latencyOverlay = false, publicShare = false }) {
   const containerRef = useRef(null)
   const formatButtonRef = useRef(null)
+  const formatSelectorId = useId()
   const latencySetterRef = useRef(null)
   const handleLatency = useCallback((v) => latencySetterRef.current?.(v), [])
   const { preferredStreamFormat } = useTheme()
   const sessionToken = useSyncExternalStore(subscribeToAuth, getAccessToken, getAccessToken)
-  // The multiview passes the session token explicitly; a public share passes its own token.
-  const accountToken = !authToken || authToken === sessionToken ? sessionToken : null
+  // The multiview can pass the session token explicitly; a public route is never an account stream.
+  const accountToken = !publicShare && (!authToken || authToken === sessionToken) ? sessionToken : null
   const accessCheckRef = useRef(null)
   const avoidWebsocketRef = useRef(null)
   const [accessStatus, setAccessStatus] = useState(null)
-  const accessDenied = accessStatus === 'denied'
+  const shareForbidden = accessStatus === 'share-forbidden'
+  const accessDenied = accessStatus === 'denied' || shareForbidden
   const [status, setStatus] = useState('loading')
   const [errorMessage, setErrorMessage] = useState('')
   const [selectedFormat, setSelectedFormat] = useState(null)
@@ -91,7 +93,7 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
       clearTimeout(retryTimerRef.current)
       retryTimerRef.current = null
     }
-  }, [camId, authToken, accountToken])
+  }, [camId, authToken, accountToken, publicShare])
   const [isFullscreen, setIsFullscreen] = useState(false)
 
   useEffect(() => {
@@ -278,6 +280,16 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
     }, delay)
   }, [buildOrder])
 
+  const handleShareForbidden = useCallback(() => {
+    clearTimeout(retryTimerRef.current)
+    retryTimerRef.current = null
+    accessCheckRef.current = {}
+    setAccessStatus('share-forbidden')
+    setIsPlaying(false)
+    setReconnectMsg('')
+    setShowFormatSelector(false)
+  }, [])
+
   const handleError = useCallback(async (message, details) => {
     if (retryTimerRef.current || accessCheckRef.current) return
     if (!accountToken || getAccessToken() !== accountToken) {
@@ -362,6 +374,13 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
     {!accessDenied && !latencyOverlay && !isFullscreen && <LatencyIndicator setterRef={latencySetterRef} />}
     <div
       ref={containerRef}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || event.defaultPrevented || !showFormatSelector || accessDenied || checkingAccess) return
+        event.preventDefault()
+        event.stopPropagation()
+        setShowFormatSelector(false)
+        formatButtonRef.current?.focus({ preventScroll: true })
+      }}
       style={{
         position: 'relative',
         width: '100%',
@@ -375,7 +394,11 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
       {!activeFormat && (
         <div style={{ position: 'absolute', inset: 0, display: 'grid', placeContent: 'center', justifyItems: 'center', gap: 8, padding: '8px 8px 36px', color: '#eee', textAlign: 'center', fontSize: 12 }}>
           {accessDenied ? (
-            <div role="alert">Камера недоступна. Проверьте права доступа или выберите другую камеру.</div>
+            <div role="alert">
+              {shareForbidden
+                ? 'Нет доступа к трансляции по этой ссылке. Попросите владельца камеры прислать новую ссылку.'
+                : 'Камера недоступна. Проверьте права доступа или выберите другую камеру.'}
+            </div>
           ) : status === 'loading' ? <Spinner /> : (
             <>
               <div role={status === 'error' ? 'alert' : 'status'}>{status === 'error' ? errorMessage : 'Нет доступных форматов'}</div>
@@ -409,6 +432,7 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
             onError={handleError}
             onPlaying={handlePlaying}
             onLatency={handleLatency}
+            onForbidden={publicShare ? handleShareForbidden : undefined}
           />
         </>
       )}
@@ -440,12 +464,16 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
             type="button"
             ref={formatButtonRef}
             disabled={checkingAccess}
-            onClick={() => {
-              if (!showFormatSelector) setForceChoice(Boolean(forcedFormat))
+            onClick={(event) => {
+              if (!showFormatSelector) {
+                setForceChoice(Boolean(forcedFormat))
+                event.currentTarget.focus({ preventScroll: true })
+              }
               setShowFormatSelector(value => !value)
             }}
             style={overlayBtnStyle}
-            aria-expanded={showFormatSelector}
+            aria-expanded={showFormatSelector && !checkingAccess}
+            aria-controls={showFormatSelector && !checkingAccess ? formatSelectorId : undefined}
           >
             {selectedFormat ? getFormatDescription(selectedFormat.format) : 'Выбрать формат'}{forcedFormat ? ' • зафиксирован' : ''}
           </button>
@@ -464,12 +492,7 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
 
       {!accessDenied && !checkingAccess && showFormatSelector && (
         <div
-          onKeyDown={(event) => {
-            if (event.key !== 'Escape') return
-            event.stopPropagation()
-            setShowFormatSelector(false)
-            formatButtonRef.current?.focus()
-          }}
+          id={formatSelectorId}
           style={{
             position: 'absolute',
             bottom: 46,

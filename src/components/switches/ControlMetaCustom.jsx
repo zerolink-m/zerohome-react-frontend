@@ -1,3 +1,4 @@
+import { useId } from 'react'
 import CustomActionEditor, { DEFAULT_ACTION } from './CustomActionEditor'
 import Toggle from '../Toggle'
 import Divider from '../Divider'
@@ -11,6 +12,8 @@ export const DEFAULT_CUSTOM = {
 
 // value: { on: Action, off: Action, sync: Action|null }
 export default function ControlMetaCustom({ value, onChange, disabled }) {
+  const syncId = useId()
+
   function toggleSync(enabled) {
     onChange({ ...value, sync: enabled ? { ...DEFAULT_ACTION } : null })
   }
@@ -26,10 +29,10 @@ export default function ControlMetaCustom({ value, onChange, disabled }) {
       />
       <Divider />
       <div style={{ marginBottom: 16 }}>
-        <label style={{ display: 'block', fontSize: 12, color: colors.white[4], marginBottom: 6 }}>
+        <label htmlFor={syncId} style={{ display: 'block', fontSize: 12, color: colors.white[4], marginBottom: 6 }}>
           Синхронизация состояния с устройством
         </label>
-        <Toggle checked={!!value.sync} onChange={toggleSync} disabled={disabled} />
+        <Toggle id={syncId} checked={!!value.sync} onChange={toggleSync} disabled={disabled} />
       </div>
       {value.sync && (
         <CustomActionEditor

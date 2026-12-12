@@ -228,11 +228,22 @@ export default function AdminUsersPage() {
       <SearchBar
         columns={SEARCH_COLUMNS.users}
         labels={SEARCH_COLUMN_LABELS.users}
+        appliedFilter={filter}
         onSearch={(patch) => setFilter((f) => ({ ...f, offset: 0, ...patch }))}
       />
 
       {gate.busy ? (
         <PageLoader gate={gate} onRetry={load} />
+      ) : data.items.length === 0 ? (
+        <DashCard style={{ padding: 16 }}>
+          <div role="status">
+            {data.total > 0
+              ? 'На этой странице нет пользователей.'
+              : filter.search
+                ? 'По вашему запросу пользователи не найдены. Измените запрос или сбросьте поиск.'
+                : 'Пользователей пока нет.'}
+          </div>
+        </DashCard>
       ) : (
         <div style={{ display: 'grid', gap: 12 }}>
           {data.items.map((u) => (
@@ -306,12 +317,14 @@ export default function AdminUsersPage() {
         </div>
       )}
 
-      <Pagination
-        offset={filter.offset}
-        limit={filter.limit}
-        total={data.total}
-        onChange={(patch) => setFilter((f) => ({ ...f, ...patch }))}
-      />
+      <div hidden={gate.busy}>
+        <Pagination
+          offset={filter.offset}
+          limit={filter.limit}
+          total={data.total}
+          onChange={(patch) => setFilter((f) => ({ ...f, ...patch }))}
+        />
+      </div>
 
       <ConfirmDialog
         open={!!deleteTarget}

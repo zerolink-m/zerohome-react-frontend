@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useOutletContext } from 'react-router'
 import { useAuth } from '../context/AuthContext'
 import GlassCard from '../components/GlassCard'
@@ -19,9 +19,15 @@ export default function LoginPage() {
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
+  const errorRef = useRef(null)
+
+  useEffect(() => {
+    if (error && !loading) errorRef.current?.focus()
+  }, [error, loading])
 
   async function handleSubmit(e) {
     e.preventDefault()
+    if (loading) return
     setError('')
     setLoading(true)
     setAuthenticating?.(true)
@@ -32,7 +38,7 @@ export default function LoginPage() {
       if (me?.id != null && isSetupComplete(me.id)) navigate(returnTo, { replace: true })
       else navigate('/setup', { replace: true, state: { afterLogin: true, returnTo } })
     } catch (e) {
-      setError(e.message)
+      setError(e?.message || 'Не удалось войти. Попробуйте ещё раз.')
     } finally {
       setLoading(false)
       setAuthenticating?.(false)
@@ -57,12 +63,14 @@ export default function LoginPage() {
           <LogoFull height={40} style={{ maxWidth: '100%', height: 'auto' }} />
         </div>
         <form onSubmit={handleSubmit}>
+          {error && <div ref={errorRef} tabIndex={-1} role="alert" style={{ ...T.errorBox, marginBottom: 20 }}>{error}</div>}
           <InputField
             label="Email"
             type="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             autoComplete="email"
+            required
           />
           <InputField
             label="Пароль"
@@ -70,8 +78,8 @@ export default function LoginPage() {
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             autoComplete="current-password"
+            required
           />
-          {error && <div role="alert" style={{ ...T.errorBox, marginBottom: 20 }}>{error}</div>}
           <Button variant="accent" type="submit" loading={loading} style={{ width: '100%' }}>
             Войти
           </Button>

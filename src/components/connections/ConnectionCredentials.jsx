@@ -43,8 +43,9 @@ export function connectionCredentialsToMeta(provider, value) {
 
 const hintStyle = { fontSize: 11, color: colors.white[3], marginTop: -12, marginBottom: 16 }
 
-export default function ConnectionCredentials({ provider, value, onChange, editing = false, disabled }) {
+export default function ConnectionCredentials({ provider, value, onChange, editing = false, tuyaMetaChanged = false, disabled }) {
   const hintId = useId()
+  const uidHintId = useId()
   const update = (key) => (e) => onChange({ ...value, [key]: e.target.value })
 
   if (provider === UFANET_PROVIDER) {
@@ -101,11 +102,16 @@ export default function ConnectionCredentials({ provider, value, onChange, editi
         value={value.access_secret}
         onChange={update('access_secret')}
         autoComplete="section-tuya new-password"
-        placeholder={editing ? 'оставьте пустым, чтобы не менять' : undefined}
         aria-describedby={editing ? hintId : undefined}
-        required
+        pattern={'.*\\S.*'}
+        required={!editing || tuyaMetaChanged}
         disabled={disabled}
       />
+      {editing && (
+        <div id={hintId} style={hintStyle}>
+          Для изменения учётных данных введите Access secret. Чтобы сохранить текущие данные, оставьте этот раздел без изменений.
+        </div>
+      )}
       <SelectField
         label="Регион (endpoint)"
         value={value.endpoint}
@@ -118,12 +124,11 @@ export default function ConnectionCredentials({ provider, value, onChange, editi
         label={editing ? 'Tuya UID' : 'Tuya UID (опционально)'}
         value={value.tuya_uid}
         onChange={update('tuya_uid')}
-        aria-describedby={hintId}
+        aria-describedby={uidHintId}
         disabled={disabled}
       />
-      <div id={hintId} style={hintStyle}>
+      <div id={uidHintId} style={hintStyle}>
         Без tuya_uid синхронизация не сможет работать.
-        {editing && ' Меняем meta целиком: если хотите обновить учётные данные, заполните все поля.'}
       </div>
     </>
   )

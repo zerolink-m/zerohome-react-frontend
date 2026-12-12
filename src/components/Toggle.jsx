@@ -1,7 +1,7 @@
 import { colors } from '../styles/tokens'
 
 // Простой переключатель 0/1 (enabled) в стиле пилюли.
-export default function Toggle({ checked, onChange, label, disabled, large = false, 'aria-label': accessibleLabel }) {
+export default function Toggle({ id, checked, onChange, label, disabled, large = false, 'aria-label': accessibleLabel, 'aria-labelledby': labelledBy }) {
   const active = colors.statuses.green
   const inactive = colors.statuses.default
 
@@ -9,10 +9,12 @@ export default function Toggle({ checked, onChange, label, disabled, large = fal
 
   return (
     <button
+      id={id}
       type="button"
       role="switch"
       aria-checked={Boolean(checked)}
       aria-label={accessibleLabel ?? label}
+      aria-labelledby={labelledBy}
       disabled={disabled}
       onClick={() => onChange(!checked)}
       style={{

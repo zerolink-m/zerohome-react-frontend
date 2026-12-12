@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { createSwitch } from '../api/switches'
 import { ApiError } from '../api/client'
@@ -29,6 +29,8 @@ const DEFAULTS_BY_PROTO = {
 export default function SwitchCreatePage() {
   const navigate = useNavigate()
   const toast = useToast()
+  const enabledId = useId()
+  const notifyId = useId()
   const [searchParams] = useSearchParams()
   const initialProto = (() => {
     const p = searchParams.get('proto')
@@ -89,16 +91,16 @@ export default function SwitchCreatePage() {
             placeholder="Свет в коридоре"
           />
           <div style={{ marginBottom: 16 }}>
-            <label style={{ display: 'block', fontSize: 12, color: colors.white[4], marginBottom: 6 }}>
+            <label htmlFor={enabledId} style={{ display: 'block', fontSize: 12, color: colors.white[4], marginBottom: 6 }}>
               Включён
             </label>
-            <Toggle checked={enabled === 1} onChange={(v) => setEnabled(v ? 1 : 0)} />
+            <Toggle id={enabledId} checked={enabled === 1} onChange={(v) => setEnabled(v ? 1 : 0)} />
           </div>
           <div style={{ marginBottom: 16 }}>
-            <label style={{ display: 'block', fontSize: 12, color: colors.white[4], marginBottom: 6 }}>
+            <label htmlFor={notifyId} style={{ display: 'block', fontSize: 12, color: colors.white[4], marginBottom: 6 }}>
               Уведомления
             </label>
-            <Toggle checked={notify === 1} onChange={(v) => setNotify(v ? 1 : 0)} />
+            <Toggle id={notifyId} checked={notify === 1} onChange={(v) => setNotify(v ? 1 : 0)} />
           </div>
           <SelectField
             label="Протокол управления"

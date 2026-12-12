@@ -42,7 +42,7 @@ export function isHlsTransportFailure(Hls, data, playlistUrl, base) {
   return !contentType.toLowerCase().includes('json')
 }
 
-export default function HLSPlayer({ camId, authToken, onError, onPlaying, onLatency }) {
+export default function HLSPlayer({ camId, authToken, onError, onPlaying, onLatency, onForbidden }) {
   const videoRef = useRef(null)
   const onLatencyRef = useRef(onLatency)
   onLatencyRef.current = onLatency
@@ -94,6 +94,8 @@ export default function HLSPlayer({ camId, authToken, onError, onPlaying, onLate
     }
     let statsInterval = null
     let latencyInterval = null
+    let nativeProbe = null
+    let nativeProbeTimer = null
 
     const fail = (message) => {
       if (cancelled) return
@@ -108,6 +110,8 @@ export default function HLSPlayer({ camId, authToken, onError, onPlaying, onLate
     const cleanup = () => {
       if (cancelled) return
       cancelled = true
+      clearTimeout(nativeProbeTimer)
+      nativeProbe?.abort()
       videoListeners.forEach(([event, handler]) => video.removeEventListener(event, handler))
       if (statsInterval) {
         clearInterval(statsInterval)
@@ -209,8 +213,8 @@ export default function HLSPlayer({ camId, authToken, onError, onPlaying, onLate
             debugLog('hls', 'native: stalled')
           })
 
-          listen('error', () => {
-            if (cancelled) return
+          listen('error', async () => {
+            if (cancelled || nativeProbe) return
             debugLog('hls', 'native: video error', {
               code: video.error?.code,
               message: video.error?.message,
@@ -224,7 +228,27 @@ export default function HLSPlayer({ camId, authToken, onError, onPlaying, onLate
               videoHeight: video.videoHeight,
               currentTime: video.currentTime
             })
-            if (DEBUG_LOGGING) diagnoseNativeHls(playlistUrl)
+            if (onForbidden) {
+              // Native video errors don't expose HTTP status. Inspect only the original
+              // playlist, once per failed attempt, without following redirects.
+              nativeProbe = new AbortController()
+              nativeProbeTimer = setTimeout(() => nativeProbe.abort(), 3000)
+              let forbidden = false
+              try {
+                const response = await fetch(playlistUrl, {
+                  signal: nativeProbe.signal, redirect: 'error', credentials: 'omit', cache: 'no-store',
+                })
+                forbidden = response.status === 403
+              } catch {
+                // An unreadable response is not evidence that the share is forbidden.
+              }
+              if (cancelled) return
+              if (forbidden) {
+                cleanup()
+                onForbidden()
+                return
+              }
+            } else if (DEBUG_LOGGING) diagnoseNativeHls(playlistUrl)
             fail('Ошибка воспроизведения HLS потока')
           })
           video.src = playlistUrl
@@ -395,6 +419,13 @@ export default function HLSPlayer({ camId, authToken, onError, onPlaying, onLate
               url: data.url,
               context: data.context
             })
+            // hls.js exposes the HTTP status; native video errors do not. Don't probe the URL again.
+            if (onForbidden && data.type === Hls.ErrorTypes.NETWORK_ERROR &&
+                (data.response?.code ?? data.networkDetails?.status) === 403) {
+              cleanup()
+              onForbidden()
+              return
+            }
             if (data.fatal) {
               switch (data.type) {
                 case Hls.ErrorTypes.NETWORK_ERROR:
@@ -515,7 +546,7 @@ export default function HLSPlayer({ camId, authToken, onError, onPlaying, onLate
     start()
 
     return cleanup
-  }, [camId, authToken, onError, onPlaying, attempt])
+  }, [camId, authToken, onError, onPlaying, onForbidden, attempt])
 
   return (
     <div style={{ position: 'relative', width: '100%', height: '100%' }}>
