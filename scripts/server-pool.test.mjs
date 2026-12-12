@@ -10,7 +10,44 @@ const servers = [
   { address: B, supported: ['http', 'websocket'] },
   { address: C, supported: ['http'], priority: 10, weight: 100 },
 ]
-const config = strategy => parseServers(JSON.stringify({ strategy, servers }))
+const config = (strategy, settings = {}) => parseServers(JSON.stringify({ strategy, servers, ...settings }))
+
+test('server settings preserve legacy HTTP defaults and disable background probes by default', () => {
+  const { keepalive, failover, healthcheck, websocket } = config('round-robin')
+  assert.equal(keepalive, false)
+  assert.deepEqual(failover, { enabled: true, requestTimeoutMs: 9000, totalTimeoutMs: null, maxAttempts: null, cooldownMs: 60000 })
+  assert.deepEqual(healthcheck, { intervalMs: 30000, timeoutMs: 3000 })
+  assert.deepEqual(websocket, { connectTimeoutMs: 15000, reconnectDelayMs: 500, maxReconnectDelayMs: 10000 })
+})
+
+test('custom server settings survive origin resolution and drive the cooldown', () => {
+  const parsed = config('round-robin', {
+    keepalive: true, healthcheck: { intervalMs: 5000, timeoutMs: 250 },
+    failover: { cooldownMs: 75, requestTimeoutMs: 200, totalTimeoutMs: 360, maxAttempts: 2 },
+    websocket: { connectTimeoutMs: 500, reconnectDelayMs: 750, maxReconnectDelayMs: 3000 },
+  })
+  const settings = resolveServers(parsed, 'https://app.example.test')
+  assert.equal(settings.keepalive, true)
+  assert.equal(settings.healthcheck.timeoutMs, 250)
+  assert.equal(settings.failover.maxAttempts, 2)
+  assert.equal(settings.websocket.connectTimeoutMs, 500)
+  let now = 0
+  const pool = createServerPool(settings, { now: () => now })
+  pool.fail(A, 'http')
+  now = 74
+  assert.equal(pool.select('http', { advance: false }).address, B)
+  now = 75
+  assert.equal(pool.select('http', { advance: false }).address, A)
+})
+
+test('invalid settings fail validation without echoing their values', () => {
+  for (const [settings, key] of [
+    [{ keepalive: 'true' }, /keepalive/], [{ healthcheck: [] }, /healthcheck/],
+    [{ healthcheck: { intervalMs: 10 } }, /intervalMs/], [{ failover: { enabled: 1 } }, /enabled/],
+    [{ failover: { maxAttempts: 0 } }, /maxAttempts/], [{ failover: { totalTimeoutMs: null } }, /totalTimeoutMs/],
+    [{ websocket: { reconnectDelayMs: 100, maxReconnectDelayMs: 10 } }, /maxReconnectDelayMs/],
+  ]) assert.throws(() => config('round-robin', settings), key)
+})
 
 test('weighted round-robin shares each protocol pool independently, ignoring backup weight', () => {
   const pool = createServerPool(config('weighted-round-robin'))

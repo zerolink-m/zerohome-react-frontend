@@ -8,56 +8,105 @@ import { timedFetch } from '../utils/timingsLog'
 // fetch с логом таймингов (VITE_TIMINGS_LOGGING) поверх WebRTC-трассы; выключено — обычный fetch.
 const apiFetch = (url, opts) => timedFetch(url, opts, tracedFetch)
 
-import { getBaseUrl, markServerFailed, selectServer, servers } from './endpoints'
+import { getBaseUrl, markServerFailed, selectServer, servers, serverSettings } from './endpoints'
 export { getBaseUrl }
 
-const HOST_TIMEOUT_MS = 9000
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
+
+function abortReason(signal) {
+  return signal.reason === undefined ? new DOMException('HTTP request aborted', 'AbortError') : signal.reason
+}
+
+function throwIfAborted(signal) {
+  if (signal?.aborted) throw abortReason(signal)
+}
 
 async function parseEnvelope(response) {
   const json = await response.json().catch(() => null)
   return json && typeof json.code === 'string' && /^\d{3}$/.test(json.code) ? json : null
 }
 
+async function readHostResponse(url, init, expectJson, expectImage) {
+  const res = await apiFetch(url, init)
+  throwIfAborted(init.signal)
+  const binary = !expectJson && res.ok && (!expectImage || (res.status === 200 && /^image\//i.test(res.headers.get('Content-Type') || '')))
+  const blob = binary ? await res.blob() : null
+  const json = binary ? null : await parseEnvelope(res)
+  return { res, json, blob }
+}
+
+async function fetchHostAttempt(url, init, expectJson, expectImage, deadline, budgetError) {
+  const { signal } = init
+  throwIfAborted(signal)
+  const controller = new AbortController()
+  const timeoutError = () => budgetError ?? new DOMException('HTTP request timed out', 'TimeoutError')
+  const remaining = deadline - performance.now()
+  if (remaining <= 0) throw timeoutError()
+  let interrupt
+  // Race the entire attempt, including body parsing, so even a body reader that does not observe
+  // the fetch abort cannot hold up failover or extend the total budget.
+  const interrupted = new Promise((_, reject) => {
+    interrupt = error => {
+      reject(error)
+      controller.abort(error)
+    }
+  })
+  const abort = () => interrupt(abortReason(signal))
+  signal?.addEventListener('abort', abort, { once: true })
+  const timer = setTimeout(() => interrupt(timeoutError()), Math.ceil(remaining))
+  try {
+    const result = await Promise.race([
+      readHostResponse(url, { ...init, signal: controller.signal }, expectJson, expectImage),
+      interrupted,
+    ])
+    throwIfAborted(signal)
+    // Check the deadline even if parsing blocked the event loop before the timer could fire.
+    if (performance.now() >= deadline) {
+      const error = timeoutError()
+      interrupt(error)
+      throw error
+    }
+    return result
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', abort)
+  }
+}
+
 // A server hint pins an operation to that HTTP endpoint (e.g. configuration fetched for a media attempt).
 async function hostFetch(path, init, { expectJson = true, expectImage = false, base } = {}) {
+  const { enabled, requestTimeoutMs, totalTimeoutMs, maxAttempts } = serverSettings.failover
   const method = (init.method || 'GET').toUpperCase()
-  const safe = SAFE_METHODS.has(method)
+  const limit = enabled && SAFE_METHODS.has(method) && !base ? (maxAttempts ?? Infinity) : 1
+  const deadline = totalTimeoutMs == null ? Infinity : performance.now() + totalTimeoutMs
   const attempted = new Set()
   let lastResponse, lastError
   if (base && !servers.some(server => server.address === base && server.supported.includes('http'))) {
     throw new Error('HTTP server is not configured in SERVERS')
   }
-  while (true) {
+  while (attempted.size < limit) {
+    throwIfAborted(init.signal)
+    if (performance.now() >= deadline) break
     const address = base || selectServer('http', { exclude: attempted })?.address
     if (!address || attempted.has(address)) break
+    const started = performance.now()
+    if (started >= deadline) break
     attempted.add(address)
-    const signal = init.signal
-    if (signal?.aborted) throw signal.reason
-    const controller = new AbortController()
-    const abort = () => controller.abort(signal.reason)
-    signal?.addEventListener('abort', abort, { once: true })
-    const timer = setTimeout(() => controller.abort(), HOST_TIMEOUT_MS)
+    const hostDeadline = started + requestTimeoutMs
+    const budgetError = deadline < hostDeadline ? new DOMException('HTTP total budget exhausted', 'TimeoutError') : null
     try {
-      const res = await apiFetch(`${address}${path}`, { ...init, signal: controller.signal })
-      const binary = !expectJson && res.ok && (!expectImage || (res.status === 200 && /^image\//i.test(res.headers.get('Content-Type') || '')))
-      const blob = binary ? await res.blob() : null
-      const json = binary ? null : await parseEnvelope(res)
-      if (signal?.aborted) throw signal.reason
+      const { res, json, blob } = await fetchHostAttempt(`${address}${path}`, init, expectJson, expectImage, Math.min(hostDeadline, deadline), budgetError)
+      throwIfAborted(init.signal)
       // A valid API rejection (including a CursedAPI 502) must not be retried on another host.
       if (blob?.size || (json && (expectJson || !res.ok || !isSuccess(json.code)))) return { res, json, blob }
       lastResponse = { res, json: null, blob: null }
-      markServerFailed(address, 'http')
-      if (!safe || base) return lastResponse
     } catch (error) {
-      if (signal?.aborted) throw signal.reason
+      throwIfAborted(init.signal)
+      // Running out of shared budget before this host's own timeout says nothing about its health.
+      if (budgetError && error === budgetError) throw error
       lastError = error
-      markServerFailed(address, 'http')
-      if (!safe || base) throw error
-    } finally {
-      clearTimeout(timer)
-      signal?.removeEventListener('abort', abort)
     }
+    markServerFailed(address, 'http')
   }
   if (lastResponse) return lastResponse
   throw lastError ?? new Error('No available HTTP server in SERVERS')
@@ -238,7 +287,8 @@ export async function getValidAccessToken() {
 }
 
 // bearer — явный токен для Authorization (например share-токен); тогда обновление access не выполняется.
-export async function request(path, { method = 'GET', body, auth = true, allowNonZero = false, bearer = null, includeMetadata = false, base, _isRetry = false } = {}) {
+export async function request(path, { method = 'GET', body, auth = true, allowNonZero = false, bearer = null, includeMetadata = false, base, signal, _isRetry = false } = {}) {
+  throwIfAborted(signal)
   const headers = {}
 
   // Добавляем x-pwa header для auth эндпоинтов
@@ -273,8 +323,10 @@ export async function request(path, { method = 'GET', body, auth = true, allowNo
         method,
         headers,
         body: body !== undefined ? JSON.stringify(body) : undefined,
+        signal,
       }, { base }))
     } catch (e) {
+      throwIfAborted(signal)
       throw new ApiError(CODES.SERVER_ERROR, 'Не удалось связаться с сервером', 0)
     }
     net.responded()
@@ -290,7 +342,7 @@ export async function request(path, { method = 'GET', body, auth = true, allowNo
     if (auth && !bearer && res.status === 401 && isSessionDead(json.code)) {
       const sent = headers['Authorization']?.slice(7) || null
       if (!_isRetry && SAFE_METHODS.has(method.toUpperCase()) && getAccessToken() && getAccessToken() !== sent) {
-        return request(path, { method, body, auth, allowNonZero, bearer, includeMetadata, base, _isRetry: true })
+        return request(path, { method, body, auth, allowNonZero, bearer, includeMetadata, base, signal, _isRetry: true })
       }
       if (sent) clear(sent)
     }
@@ -306,6 +358,7 @@ export async function request(path, { method = 'GET', body, auth = true, allowNo
 // GET бинарного ресурса (изображение и т.п.) с заголовком Authorization — для эндпоинтов,
 // которые не принимают ?token=. Возвращает Blob; ошибки приходят обычным конвертом.
 export async function fetchAuthorizedBlob(path, { range, ifRange, signal, expectImage = false, _isRetry = false } = {}) {
+  throwIfAborted(signal)
   try {
     await ensureValidAccessToken()
   } catch {
@@ -322,8 +375,8 @@ export async function fetchAuthorizedBlob(path, { range, ifRange, signal, expect
       if (range != null) headers.Range = range
       if (ifRange != null) headers['If-Range'] = ifRange
       ;({ res, json, blob } = await hostFetch(path, { headers, signal }, { expectJson: false, expectImage }))
-    } catch (error) {
-      if (signal?.aborted) throw error
+    } catch {
+      throwIfAborted(signal)
       throw new ApiError(CODES.SERVER_ERROR, 'Не удалось связаться с сервером', 0)
     }
     net.responded()

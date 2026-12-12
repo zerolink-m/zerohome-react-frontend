@@ -1,5 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { getConfig } from '../api/config'
+import { markServerFailed, markServerRecovered, serverSettings } from '../api/endpoints'
+import { startServerHealthChecks } from '../utils/serverHealth'
 
 const HealthContext = createContext(null)
 
@@ -29,6 +31,16 @@ export function HealthProvider({ children }) {
     timerRef.current = setInterval(checkNow, POLL_INTERVAL_MS)
     return () => clearInterval(timerRef.current)
   }, [checkNow])
+
+  useEffect(() => {
+    if (!serverSettings.keepalive) return
+    return startServerHealthChecks({
+      servers: serverSettings.servers,
+      ...serverSettings.healthcheck,
+      onHealthy: markServerRecovered,
+      onUnhealthy: markServerFailed,
+    })
+  }, [])
 
   const value = { ...state, checkNow }
 

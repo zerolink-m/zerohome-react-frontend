@@ -1,5 +1,52 @@
 const PROTOCOLS = ['http', 'websocket']
 const STRATEGIES = ['round-robin', 'weighted-round-robin']
+const MAX_TIMER_MS = 2_147_483_647
+
+function parseServerSettings(value, invalid) {
+  function section(key) {
+    const item = value[key]
+    if (item === undefined) return {}
+    if (!item || typeof item !== 'object' || Array.isArray(item)) invalid(`${key} must be an object`)
+    return item
+  }
+  function flag(input, key, fallback) {
+    if (input === undefined) return fallback
+    if (typeof input !== 'boolean') invalid(`${key} must be a boolean`)
+    return input
+  }
+  function integer(input, key, fallback, min = 1, max = MAX_TIMER_MS) {
+    if (input === undefined) return fallback
+    if (!Number.isSafeInteger(input) || input < min || input > max) invalid(`${key} must be an integer between ${min} and ${max}`)
+    return input
+  }
+
+  const healthcheck = section('healthcheck')
+  const failover = section('failover')
+  const websocket = section('websocket')
+  const reconnectDelayMs = integer(websocket.reconnectDelayMs, 'websocket.reconnectDelayMs', 500)
+  const maxReconnectDelayMs = integer(websocket.maxReconnectDelayMs, 'websocket.maxReconnectDelayMs', 10000)
+  if (maxReconnectDelayMs < reconnectDelayMs) invalid('websocket.maxReconnectDelayMs must be at least reconnectDelayMs')
+
+  return {
+    keepalive: flag(value.keepalive, 'keepalive', false),
+    healthcheck: {
+      intervalMs: integer(healthcheck.intervalMs, 'healthcheck.intervalMs', 30000, 1000),
+      timeoutMs: integer(healthcheck.timeoutMs, 'healthcheck.timeoutMs', 3000),
+    },
+    failover: {
+      enabled: flag(failover.enabled, 'failover.enabled', true),
+      requestTimeoutMs: integer(failover.requestTimeoutMs, 'failover.requestTimeoutMs', 9000),
+      totalTimeoutMs: integer(failover.totalTimeoutMs, 'failover.totalTimeoutMs', null),
+      maxAttempts: integer(failover.maxAttempts, 'failover.maxAttempts', null),
+      cooldownMs: integer(failover.cooldownMs, 'failover.cooldownMs', 60000, 0),
+    },
+    websocket: {
+      connectTimeoutMs: integer(websocket.connectTimeoutMs, 'websocket.connectTimeoutMs', 15000),
+      reconnectDelayMs,
+      maxReconnectDelayMs,
+    },
+  }
+}
 
 export function parseServers(raw) {
   const invalid = (message) => { throw new Error(`SERVERS: ${message}`) }
@@ -30,7 +77,7 @@ export function parseServers(raw) {
     return { address, supported: [...new Set(supported)], priority, weight }
   })
   if (!servers.some(server => server.supported.includes('http'))) invalid('at least one server must support http')
-  return { strategy: value.strategy, servers }
+  return { strategy: value.strategy, servers, ...parseServerSettings(value, invalid) }
 }
 
 // Vite cannot know the public origin at build time: resolve same-origin entries in the browser.
@@ -49,7 +96,7 @@ export function resolveServers(config, origin) {
   return { ...config, servers }
 }
 
-export function createServerPool(config, { now = Date.now, cooldown = 60_000 } = {}) {
+export function createServerPool(config, { now = Date.now, cooldown = config.failover?.cooldownMs ?? 60_000 } = {}) {
   const unhealthy = new Map()
   const scores = new Map()
   const stateKey = (address, protocol) => `${protocol} ${address}`

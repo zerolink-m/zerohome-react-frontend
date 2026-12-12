@@ -1,8 +1,8 @@
 import { createServerPool, resolveServers } from '../utils/serverPool'
 
-const config = resolveServers(__SERVERS__, globalThis.location?.origin)
-export const servers = config.servers
-const pool = createServerPool(config)
+export const serverSettings = resolveServers(__SERVERS__, globalThis.location?.origin)
+export const servers = serverSettings.servers
+const pool = createServerPool(serverSettings)
 const listeners = new Set()
 const primaryPriority = Math.min(...servers.filter(server => server.supported.includes('http')).map(server => server.priority))
 
@@ -22,6 +22,7 @@ function emit() {
 }
 
 export function markServerFailed(address, protocol) {
+  if (!serverSettings.failover.enabled) return
   pool.fail(address, protocol)
   emit()
 }
