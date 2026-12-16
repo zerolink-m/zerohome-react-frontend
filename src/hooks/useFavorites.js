@@ -4,6 +4,7 @@ import { getCamsBulk } from '../api/cams'
 import { getSwitchesBulk } from '../api/switches'
 import { describeApiError } from '../api/client'
 import { loadListSnapshot, saveListSnapshot } from '../api/snapshots'
+import { useRecoveryRetry } from './useRecoveryRetry'
 import { useToast } from '../context/ToastContext'
 
 export const favoriteKey = (type, id) => `${type}:${id}`
@@ -60,6 +61,7 @@ export function useFavorites(uid, refreshKey) {
   }, [uid, revision, refreshKey])
 
   const current = snapshot?.uid === uid && snapshot?.refreshKey === refreshKey ? snapshot : null
+  useRecoveryRetry(current?.error && !busy, reload)
   const rows = current?.rows
   const visible = useMemo(() => {
     if (!current?.rows) return current?.unsupported ? [] : preview

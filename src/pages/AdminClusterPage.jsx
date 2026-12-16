@@ -6,6 +6,7 @@ import DashCard from '../components/DashCard'
 import PageLoader from '../components/PageLoader'
 import Pill from '../components/Pill'
 import { useToast } from '../context/ToastContext'
+import { useRecoveryRetry } from '../hooks/useRecoveryRetry'
 import { useLoadGate } from '../hooks/useLoadGate'
 import { colors } from '../styles/tokens'
 
@@ -49,6 +50,7 @@ export default function AdminClusterPage() {
   const [detail, setDetail] = useState(null)
   const [detailLoading, setDetailLoading] = useState(false)
   const gate = useLoadGate(loading, loadError)
+  useRecoveryRetry(loadError, load)
 
   async function load() {
     setLoading(true)
@@ -63,7 +65,6 @@ export default function AdminClusterPage() {
       setTotal(assignmentResult.total)
     } catch (error) {
       setLoadError(error.message || 'Не удалось загрузить состояние кластера')
-      toast.error(error.message || 'Не удалось загрузить состояние кластера')
     } finally {
       setLoading(false)
     }

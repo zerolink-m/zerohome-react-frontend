@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useState } from 'react'
-import { useToast } from '../context/ToastContext'
+import { useRecoveryRetry } from '../hooks/useRecoveryRetry'
 import { SEARCH_COLUMNS, SEARCH_COLUMN_LABELS, DEFAULT_LIMIT, LIMIT_MAX } from '../api/pagination'
 import { collectTiles, orderTiles, tileKey } from '../utils/tileOrder'
 import { useAuth } from '../context/AuthContext'
@@ -52,7 +52,7 @@ export default function DeviceSection({
   refreshKey,
   renderCard,
 }) {
-  const { show } = useToast()
+  const [stale, setStale] = useState(null)
   const { uid } = useAuth()
   const [open, setOpen] = useState(defaultOpen)
   const contentId = useId()
@@ -72,6 +72,7 @@ export default function DeviceSection({
   const [loading, setLoading] = useState(!initialSnap)
   const [loadError, setLoadError] = useState(null)
   const gate = useLoadGate(loading || dataRequest !== requestKey, loadError)
+  useRecoveryRetry(stale || loadError || fallback, () => retry(value => value + 1))
 
   // Форсированное раскрытие (по hash-навигации из детальных страниц).
   useEffect(() => {
@@ -93,6 +94,7 @@ export default function DeviceSection({
       } else {
         setLoading(true)
       }
+      setStale(null)
       setLoadError(null)
       try {
         const res = full ? { items: await collectTiles(load, query, LIMIT_MAX, () => !cancelled) } : await load(query)
@@ -108,8 +110,8 @@ export default function DeviceSection({
         }
       } catch (e) {
         if (!cancelled) {
-          // Есть снимок — оставляем его и сообщаем тостом; нет данных — красный этап с «Повторить».
-          if (snap) show('error', e.message)
+          // Сохранённые карточки остаются доступны; ошибка привязана к секции, не к глобальному тосту.
+          if (snap) setStale(e.message || 'Не удалось обновить данные.')
           else if (full) setFailedCatalog(attemptKey)
           else setLoadError(e.message)
         }
@@ -121,7 +123,7 @@ export default function DeviceSection({
     return () => {
       cancelled = true
     }
-  }, [requestKey, attemptKey, full, load, show, type, uid])
+  }, [requestKey, attemptKey, full, load, type, uid])
 
   const items = useMemo(() => {
     if (dataUid !== uid) return []
@@ -188,6 +190,10 @@ export default function DeviceSection({
             <PageLoader gate={gate} compact onRetry={() => retry(value => value + 1)} />
           ) : (
             <>
+              {stale && <p role="status" style={{ color: 'var(--muted-text)' }}>
+                Показаны сохранённые данные. {stale}{' '}
+                <Button small onClick={() => retry(value => value + 1)}>Повторить</Button>
+              </p>}
               {items.length === 0 && (
                 <div style={{ fontSize: 13, color: 'var(--muted-text)', marginBottom: 12 }}>{emptyText}</div>
               )}

@@ -8,6 +8,7 @@ import PageLoader from '../components/PageLoader'
 import Pill from '../components/Pill'
 import Toggle from '../components/Toggle'
 import { useToast } from '../context/ToastContext'
+import { useRecoveryRetry } from '../hooks/useRecoveryRetry'
 import { useLoadGate } from '../hooks/useLoadGate'
 import { colors } from '../styles/tokens'
 
@@ -124,6 +125,7 @@ export default function AdminSystemSettingsPage() {
   const [savingKeys, setSavingKeys] = useState({})
   const [restartRequired, setRestartRequired] = useState(false)
   const gate = useLoadGate(loading, loadError)
+  useRecoveryRetry(loadError, load)
 
   async function load() {
     setLoading(true)
@@ -134,7 +136,6 @@ export default function AdminSystemSettingsPage() {
       setRevision(result.revision)
     } catch (error) {
       setLoadError(error.message || 'Не удалось загрузить настройки')
-      toast.error(error.message || 'Не удалось загрузить настройки')
     } finally {
       setLoading(false)
     }

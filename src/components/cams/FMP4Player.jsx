@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { streamUrl, streamAuthHeaders } from '../../api/cams'
-import { chooseMediaServer, markServerFailed } from '../../api/endpoints'
-import { debugLog, bytesToHex, bytesToAscii } from '../../utils/debugLog'
+import { chooseMediaServer, markMediaServerFailed, servers } from '../../api/endpoints'
+import { debugLog } from '../../utils/debugLog'
+import { streamErrorDebug, streamErrorDebugEnabled } from '../../utils/streamErrorDebug'
+import { watchLivePlayback, playbackSample } from '../../utils/livePlayback'
+import { mediaContentType, mediaTransportFailure, readMediaError } from '../../utils/hlsDiagnostics'
 import VideoControls from './VideoControls'
 import StreamStages from './StreamStages'
 
@@ -11,7 +14,6 @@ import {
   iterBoxes,
   readBoxType,
   concatChunks,
-  dumpTopLevelBoxes,
   parseMoof,
   findNextMdat,
   takeSegment,
@@ -20,6 +22,8 @@ import {
 } from '../../utils/fmp4'
 
 const MAX_INIT_BYTES = 2 * 1024 * 1024
+const MAX_PENDING_BYTES = 16 * 1024 * 1024
+const MAX_APPEND_QUEUE = 256
 const BUFFER_WINDOW_SECONDS = 30
 const LIVE_EDGE_MAX_LAG = 2
 const LIVE_EDGE_TARGET = 0.5
@@ -53,7 +57,7 @@ function avcCodecString(avcCBytes) {
 }
 
 // FMP4 Player - извлечен из оригинального VideoStream.jsx
-export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
+export default function FMP4Player({ camId, authToken, onError, onPlaying, onRetry }) {
   const videoRef = useRef(null)
   const canvasRef = useRef(null)
   const gainNodeRef = useRef(null)
@@ -65,7 +69,16 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
   useEffect(() => {
     if (!camId) return
     const base = chooseMediaServer()
+    const nodeIndex = servers.findIndex(server => server.address === base)
     const video = videoRef.current
+    setStage(0)
+    setStreamError(null)
+    setPlaybackMode(null)
+    let mode = 'init'
+    let bytes = 0
+    let pendingBytes = 0
+    let queuedBytes = 0
+    let drawnFrames = 0
     let cancelled = false
     let markedPlaying = false
     let currentStage = 0
@@ -97,17 +110,37 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
     let audioSampleCounter = 0
     let nextAudioTime = 0
 
-    function fail(message, code) {
+    const getDrawnFrames = () => mode === 'webcodecs' ? drawnFrames : undefined
+    function report(event, fields = {}) {
+      if (cancelled || !streamErrorDebugEnabled('fmp4')) return
+      streamErrorDebug('fmp4', event, {
+        camId, nodeIndex, stage: String(currentStage), mode, bytes, pendingBytes,
+        queueLength: appendQueue.length, updating: sourceBuffer?.updating,
+        sourceState: mediaSource?.readyState, ...playbackSample(video, getDrawnFrames()), ...fields,
+      })
+    }
+    const stopWatch = watchLivePlayback(video, {
+      drawnFrames: getDrawnFrames,
+      onProgress: maybeMarkPlaying,
+      onStall(sample) {
+        report('stall', sample)
+        fail('Воспроизведение потока остановилось', 'no-frames')
+      },
+    })
+
+    function fail(message, reason, code) {
       if (cancelled) return
-      const text = typeof message === 'string' && message.trim() ? message : 'Не удалось запустить видеопоток'
-      debugLog('stream', 'fail:', text)
-      setStreamError({ message: text, stage: currentStage })
+      report('failure', { reason, code })
+      setStreamError({ message, stage: currentStage })
       cleanup()
-      onError?.(text, { code })
+      onError?.(message, { code, reason, serverAddress: base })
     }
 
-    async function withIdleTimeout(start, message = 'Поток не прислал данные вовремя') {
-      idleTimer = setTimeout(() => fail(message), STREAM_IDLE_TIMEOUT_MS)
+    async function withIdleTimeout(start, message = 'Поток не прислал данные вовремя', transport = false) {
+      idleTimer = setTimeout(() => {
+        if (transport) markTransportFailure()
+        fail(message, 'timeout')
+      }, STREAM_IDLE_TIMEOUT_MS)
       try {
         return await start()
       } finally {
@@ -116,7 +149,27 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
     }
 
     function markTransportFailure(error) {
-      if (!cancelled && error?.name !== 'AbortError') markServerFailed(base, 'http')
+      if (!cancelled && error?.name !== 'AbortError') markMediaServerFailed(base)
+    }
+
+    async function readChunk() {
+      try {
+        const chunk = await withIdleTimeout(() => reader.read(), undefined, true)
+        if (cancelled) return null
+        if (chunk.done) {
+          fail('Соединение с потоком прервано', 'eof')
+          return null
+        }
+        bytes += chunk.value.length
+        return chunk.value
+      } catch (e) {
+        if (!cancelled) {
+          report('read-error', { errorName: e.name })
+          markTransportFailure(e)
+          fail('Соединение с потоком прервано', 'read')
+        }
+        return null
+      }
     }
 
     function maybeMarkPlaying() {
@@ -130,6 +183,11 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
     // ---------- MediaSource ----------
 
     function enqueue(bytes) {
+      queuedBytes += bytes.length
+      if (queuedBytes > MAX_PENDING_BYTES || appendQueue.length >= MAX_APPEND_QUEUE) {
+        fail('Буфер воспроизведения переполнен', 'append-backlog')
+        return
+      }
       appendQueue.push(bytes)
       drainQueue()
     }
@@ -137,29 +195,36 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
     function drainQueue() {
       if (!sourceBuffer || sourceBuffer.updating || !appendQueue.length) return
       try {
-        sourceBuffer.appendBuffer(appendQueue.shift())
+        const next = appendQueue.shift()
+        queuedBytes -= next.length
+        sourceBuffer.appendBuffer(next)
       } catch (e) {
-        debugLog('mse', 'appendBuffer exception', e)
-        fail('Ошибка воспроизведения видеопотока')
+        report('append-error', { errorName: e.name })
+        fail('Ошибка воспроизведения видеопотока', 'append')
       }
     }
 
+    let trimming = false
     function trimBuffer() {
       if (!sourceBuffer || sourceBuffer.updating || !sourceBuffer.buffered.length) return
       const start = sourceBuffer.buffered.start(0)
       const end = sourceBuffer.buffered.end(sourceBuffer.buffered.length - 1)
-      if (end - start > BUFFER_WINDOW_SECONDS) {
+      // Removing less than a keyframe interval can leave the same buffered
+      // range. Never reissue remove() forever on its own updateend event.
+      if (end - start > BUFFER_WINDOW_SECONDS + 5) {
         try {
           sourceBuffer.remove(start, end - BUFFER_WINDOW_SECONDS)
+          trimming = true
         } catch (e) {
-          debugLog('mse', 'remove exception', e)
+          report('remove-error', { errorName: e.name })
         }
       }
     }
 
     function handleUpdateEnd() {
       if (cancelled) return
-      trimBuffer()
+      if (trimming) trimming = false
+      else trimBuffer()
       drainQueue()
     }
 
@@ -174,8 +239,11 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
 
     function handleVideoError() {
       if (cancelled) return
-      debugLog('mse', 'video error', video?.error)
-      fail('Ошибка воспроизведения видеопотока')
+      fail('Ошибка воспроизведения видеопотока', 'video')
+    }
+
+    function handleBufferError() {
+      fail('Ошибка декодирования видеопотока', 'source-buffer')
     }
 
     async function startMse(initSegment, leftover, mimeCodec) {
@@ -197,16 +265,18 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
       try {
         sourceBuffer = mediaSource.addSourceBuffer(mimeCodec)
         sourceBuffer.mode = 'sequence'
+        sourceBuffer.addEventListener('error', handleBufferError)
         sourceBuffer.addEventListener('updateend', handleUpdateEnd)
       } catch (e) {
-        debugLog('mse', 'addSourceBuffer exception', e)
-        fail('Браузер не поддерживает воспроизведение этого потока')
+        report('source-buffer-error', { errorName: e.name })
+        fail('Браузер не поддерживает воспроизведение этого потока', 'unsupported')
         return
       }
 
       advance(4) // SourceBuffer открыт и принимает init-сегмент
       enqueue(initSegment)
-      video.play().catch(() => {})
+      if (cancelled) return
+      video.play().catch(e => report('play-rejected', { errorName: e.name }))
 
       let pending = leftover
       while (!cancelled) {
@@ -218,22 +288,14 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
         }
 
         if (cancelled) return
-        let chunk
-        try {
-          chunk = await withIdleTimeout(() => reader.read())
-        } catch (e) {
-          debugLog('stream', 'read error', e)
-          markTransportFailure(e)
-          fail('Соединение с потоком прервано')
+        pendingBytes = pending.length
+        if (pendingBytes > MAX_PENDING_BYTES) {
+          fail('Некорректный фрагмент видеопотока', 'fragment-limit')
           return
         }
-        if (cancelled) return
-        if (chunk.done) {
-          debugLog('stream', 'stream done')
-          fail('Соединение с потоком прервано')
-          return
-        }
-        pending = concatChunks([pending, chunk.value], pending.length + chunk.value.length)
+        const chunk = await readChunk()
+        if (!chunk || cancelled) return
+        pending = concatChunks([pending, chunk], pending.length + chunk.length)
       }
     }
 
@@ -241,7 +303,7 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
 
     function drawFrame(frame) {
       const canvas = canvasRef.current
-      if (!canvas) return
+      if (!canvas) throw new Error('Missing canvas')
       if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
         canvas.width = frame.displayWidth
         canvas.height = frame.displayHeight
@@ -254,14 +316,22 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
       if (cancelled) return
       if (frameQueue.length) {
         const frame = frameQueue.shift()
-        drawFrame(frame)
-        frame.close()
-        maybeMarkPlaying()
+        try {
+          drawFrame(frame)
+          drawnFrames++
+          maybeMarkPlaying()
+        } catch {
+          fail('Ошибка отрисовки видеопотока', 'draw')
+          return
+        } finally {
+          frame.close()
+        }
       }
-      rafId = requestAnimationFrame(renderTick)
+      if (!cancelled) rafId = requestAnimationFrame(renderTick)
     }
 
     function handleVideoFrame(frame) {
+      if (cancelled) return frame.close()
       frameQueue.push(frame)
       if (frameQueue.length > MAX_VIDEO_FRAME_QUEUE) {
         frameQueue.shift().close()
@@ -275,13 +345,19 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
       }
       const numChannels = audioData.numberOfChannels
       const numFrames = audioData.numberOfFrames
-      const audioBuffer = audioContext.createBuffer(numChannels, numFrames, audioData.sampleRate)
-      for (let ch = 0; ch < numChannels; ch++) {
-        const channelData = new Float32Array(numFrames)
-        audioData.copyTo(channelData, { planeIndex: ch })
-        audioBuffer.copyToChannel(channelData, ch)
+      let audioBuffer
+      try {
+        audioBuffer = audioContext.createBuffer(numChannels, numFrames, audioData.sampleRate)
+        for (let ch = 0; ch < numChannels; ch++) {
+          const channelData = new Float32Array(numFrames)
+          audioData.copyTo(channelData, { planeIndex: ch, format: 'f32-planar' })
+          audioBuffer.copyToChannel(channelData, ch)
+        }
+      } catch {
+        return
+      } finally {
+        audioData.close()
       }
-      audioData.close()
       const source = audioContext.createBufferSource()
       source.buffer = audioBuffer
       source.connect(gainNode)
@@ -313,7 +389,7 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
           }),
         )
       } catch (e) {
-        debugLog('webcodecs', 'decode error', e)
+        debugLog('webcodecs', 'decode error', { errorName: e.name })
       }
     }
 
@@ -327,14 +403,23 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
           }),
         )
       } catch (e) {
-        debugLog('webcodecs', 'audio decode error', e)
+        debugLog('webcodecs', 'audio decode error', { errorName: e.name })
       }
     }
 
-    function handleFragment(buf, parsedMoof) {
+    function handleFragment(buf, parsedMoof, mdat) {
       for (const [trackId, track] of parsedMoof.tracks) {
         for (const range of track.sampleRanges) {
-          const bytes = buf.slice(range.start, range.end)
+          if (videoDecoder.decodeQueueSize > 512 || audioDecoder.decodeQueueSize > 1024) {
+            fail('Очередь декодера переполнена', 'decode-backlog')
+            return
+          }
+          if (!Number.isSafeInteger(range.start) || !Number.isSafeInteger(range.end) ||
+              range.start < mdat.bodyStart || range.end > mdat.end || range.start > range.end) {
+            fail('Некорректный фрагмент видеопотока', 'sample-bounds')
+            return
+          }
+          const bytes = buf.subarray(range.start, range.end)
           if (trackId === 1) handleVideoSample(bytes, range.keyframe)
           else if (trackId === 2) handleAudioSample(bytes)
         }
@@ -347,16 +432,16 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
       videoDecoder = new VideoDecoder({
         output: handleVideoFrame,
         error: (e) => {
-          debugLog('webcodecs', 'video decoder error', e)
-          fail('Ошибка воспроизведения видеопотока')
+          report('decoder-error', { errorName: e.name })
+          fail('Ошибка воспроизведения видеопотока', 'decoder')
         },
       })
 
       try {
         videoDecoder.configure({ codec: codecString, description: avcC })
       } catch (e) {
-        debugLog('webcodecs', 'configure failed', e)
-        fail('Не удалось настроить декодер видео')
+        report('configure-error', { errorName: e.name })
+        fail('Не удалось настроить декодер видео', 'configure')
         return
       }
 
@@ -369,7 +454,7 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
       audioDecoder = new AudioDecoder({
         output: handleAudioFrame,
         error: (e) => {
-          debugLog('webcodecs', 'audio decoder error', e)
+          report('audio-decoder-error', { errorName: e.name })
         },
       })
 
@@ -385,7 +470,7 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
           }),
         })
       } catch (e) {
-        debugLog('webcodecs', 'audio configure failed', e)
+        report('audio-configure-error', { errorName: e.name })
       }
 
       advance(4) // VideoDecoder настроен и цикл отрисовки запущен
@@ -402,7 +487,8 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
           const mdatResult = findNextMdat(workBuffer, moofBox.end, workBuffer.length)
           if (!mdatResult) break
           const parsedMoof = parseMoof(workBuffer, moofBox)
-          handleFragment(workBuffer, parsedMoof)
+          handleFragment(workBuffer, parsedMoof, mdatResult.mdat)
+          if (cancelled) return
           cursor = mdatResult.mdat.end
           progressed = true
         }
@@ -410,22 +496,14 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
           workBuffer = workBuffer.slice(cursor)
           cursor = 0
         }
-        let chunk
-        try {
-          chunk = await withIdleTimeout(() => reader.read())
-        } catch (e) {
-          debugLog('stream', 'read error', e)
-          markTransportFailure(e)
-          fail('Соединение с потоком прервано')
+        pendingBytes = workBuffer.length
+        if (pendingBytes > MAX_PENDING_BYTES) {
+          fail('Некорректный фрагмент видеопотока', 'fragment-limit')
           return
         }
-        if (cancelled) return
-        if (chunk.done) {
-          debugLog('stream', 'stream done')
-          fail('Соединение с потоком прервано')
-          return
-        }
-        workBuffer = concatChunks([workBuffer, chunk.value], workBuffer.length + chunk.value.length)
+        const chunk = await readChunk()
+        if (!chunk || cancelled) return
+        workBuffer = concatChunks([workBuffer, chunk], workBuffer.length + chunk.length)
       }
     }
 
@@ -438,33 +516,29 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
       const headers = authToken ? { Authorization: `Bearer ${authToken}` } : streamAuthHeaders()
       let res
       try {
-        res = await withIdleTimeout(() => fetch(url, { headers, signal: controller.signal }), 'Сервер не ответил на запрос потока вовремя')
+        res = await withIdleTimeout(() => fetch(url, { headers, signal: controller.signal }), 'Сервер не ответил на запрос потока вовремя', true)
       } catch (e) {
-        debugLog('stream', 'fetch error', e)
+        report('fetch-error', { errorName: e.name })
         markTransportFailure(e)
-        fail('Не удалось подключиться к потоку')
+        fail('Не удалось подключиться к потоку', 'fetch')
         return
       }
       if (cancelled) return
       advance(1)
 
-      const contentType = res.headers.get('content-type') || ''
-      debugLog('stream', 'response', { status: res.status, contentType })
-
-      if (!res.ok || !contentType.startsWith('video/')) {
-        const json = await withIdleTimeout(() => res.json()).catch(() => null)
+      const contentType = mediaContentType(res)
+      if (!res.ok || !/^video\//i.test(res.headers.get('content-type') || '')) {
+        const body = await withIdleTimeout(() => readMediaError(res)).catch(() => ({}))
         if (cancelled) return
-        // An API error envelope can report a camera-side gateway error.
-        if ([502, 503, 504].includes(res.status) && !(json && typeof json === 'object' && 'code' in json)) {
-          markTransportFailure()
-        }
-        const error = typeof json?.error === 'string' ? json.error : json?.error?.error
-        fail(typeof error === 'string' && error.trim() ? error : json?.code_detail, json?.code)
+        const result = { status: res.status, contentType, ...body }
+        report('invalid-response', result)
+        if (mediaTransportFailure(result)) markTransportFailure()
+        fail('Не удалось запустить видеопоток', 'response', body.code)
         return
       }
 
       if (!res.body) {
-        fail('Сервер не вернул тело потока')
+        fail('Сервер не вернул тело потока', 'empty-body')
         return
       }
       reader = res.body.getReader()
@@ -474,21 +548,10 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
       let moovBox = null
 
       while (!cancelled && !moovBox) {
-        let chunk
-        try {
-          chunk = await withIdleTimeout(() => reader.read())
-        } catch (e) {
-          debugLog('stream', 'init read error', e)
-          markTransportFailure(e)
-          fail('Соединение с потоком прервано')
-          return
-        }
-        if (cancelled) return
-        if (chunk.done) {
-          fail('Поток завершился раньше инициализации')
-          return
-        }
-        initBuffer = concatChunks([initBuffer, chunk.value], initBuffer.length + chunk.value.length)
+        pendingBytes = initBuffer.length
+        const chunk = await readChunk()
+        if (!chunk || cancelled) return
+        initBuffer = concatChunks([initBuffer, chunk], initBuffer.length + chunk.length)
         if (!ftypBox) ftypBox = findBox(initBuffer, 0, initBuffer.length, 'ftyp')
 
         if (ftypBox) {
@@ -497,14 +560,14 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
           if (!moovBox) {
             const moofAfterFtyp = findBox(initBuffer, ftypBox.end, initBuffer.length, 'moof')
             if (moofAfterFtyp) {
-              fail('Сервер не отдал инициализацию потока')
+              fail('Сервер не отдал инициализацию потока', 'no-init')
               return
             }
           }
         }
 
-        if (!moovBox && initBuffer.length > MAX_INIT_BYTES) {
-          fail('Некорректный формат потока')
+        if ((moovBox?.end ?? initBuffer.length) > MAX_INIT_BYTES) {
+          fail('Некорректный формат потока', 'init-limit')
           return
         }
       }
@@ -513,8 +576,8 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
 
       advance(3) // ftyp и moov получены полностью
       const avcC = findVideoAvcC(initBuffer, moovBox)
-      if (!avcC) {
-        fail('Не удалось определить параметры видео потока')
+      if (!avcC || avcC.length < 4) {
+        fail('Не удалось определить параметры видео потока', 'no-codec')
         return
       }
 
@@ -524,18 +587,20 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
       const mseSupported = typeof window.MediaSource !== 'undefined' && window.MediaSource.isTypeSupported(mimeCodec)
 
       if (mseSupported) {
-        setPlaybackMode('mse')
+        mode = 'mse'
+        setPlaybackMode(mode)
         await startMse(initBuffer.slice(0, moovBox.end), initBuffer.slice(moovBox.end), mimeCodec)
         return
       }
 
       if (typeof window.VideoDecoder !== 'undefined' && typeof window.AudioDecoder !== 'undefined') {
-        setPlaybackMode('webcodecs')
+        mode = 'webcodecs'
+        setPlaybackMode(mode)
         await startWebCodecs(initBuffer, moovBox.end, avcC, codecString, moovBox)
         return
       }
 
-      fail('Браузер не поддерживает воспроизведение этого потока')
+      fail('Браузер не поддерживает воспроизведение этого потока', 'unsupported')
     }
 
     let cleanedUp = false
@@ -543,6 +608,10 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
       if (cleanedUp) return
       cleanedUp = true
       cancelled = true
+      stopWatch()
+      video.removeEventListener('error', handleVideoError)
+      video.removeEventListener('timeupdate', catchUpToLiveEdge)
+      appendQueue.length = 0
       clearTimeout(idleTimer)
       controller.abort()
       if (reader) reader.cancel().catch(() => {})
@@ -550,6 +619,8 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
       if (sourceBuffer) {
         try {
           sourceBuffer.removeEventListener('updateend', handleUpdateEnd)
+          sourceBuffer.removeEventListener('error', handleBufferError)
+          if (mediaSource.readyState === 'open' && sourceBuffer.updating) sourceBuffer.abort()
         } catch (e) {}
       }
       try {
@@ -572,23 +643,19 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
         if (audioDecoder && audioDecoder.state !== 'closed') audioDecoder.close()
       } catch (e) {}
       try {
-        if (audioContext && audioContext.state !== 'closed') audioContext.close()
+        if (audioContext && audioContext.state !== 'closed') audioContext.close().catch(() => {})
       } catch (e) {}
       gainNodeRef.current = null
     }
 
-    video.addEventListener('playing', maybeMarkPlaying)
     video.addEventListener('error', handleVideoError)
     video.addEventListener('timeupdate', catchUpToLiveEdge)
 
-    start().catch(() => fail('Не удалось воспроизвести поток'))
-
-    return () => {
-      video.removeEventListener('playing', maybeMarkPlaying)
-      video.removeEventListener('error', handleVideoError)
-      video.removeEventListener('timeupdate', catchUpToLiveEdge)
-      cleanup()
-    }
+    start().catch(e => {
+      report('exception', { errorName: e.name })
+      fail('Не удалось воспроизвести поток', 'exception')
+    })
+    return cleanup
   }, [camId, authToken, onError, onPlaying])
 
   return (
@@ -614,7 +681,7 @@ export default function FMP4Player({ camId, authToken, onError, onPlaying }) {
           objectFit: 'contain',
         }}
       />
-      <StreamStages steps={STREAM_STEPS} stage={stage} finished={stage === STREAM_STEPS.length} error={streamError?.message} failedStage={streamError?.stage} />
+      <StreamStages steps={STREAM_STEPS} stage={stage} finished={stage === STREAM_STEPS.length} error={streamError?.message} failedStage={streamError?.stage} onRetry={onRetry} />
       <VideoControls showControls={stage === STREAM_STEPS.length && !streamError} videoRef={videoRef} onMuteChange={(muted) => {
         mutedRef.current = muted
         const gain = gainNodeRef.current

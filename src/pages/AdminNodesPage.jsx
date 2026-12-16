@@ -8,6 +8,7 @@ import PageLoader from '../components/PageLoader'
 import Pill from '../components/Pill'
 import Toggle from '../components/Toggle'
 import { useToast } from '../context/ToastContext'
+import { useRecoveryRetry } from '../hooks/useRecoveryRetry'
 import { useLoadGate } from '../hooks/useLoadGate'
 import { colors } from '../styles/tokens'
 
@@ -150,6 +151,7 @@ export default function AdminNodesPage() {
   const [restartRequired, setRestartRequired] = useState(false)
   const [editError, setEditError] = useState(null)
   const gate = useLoadGate(loading, loadError)
+  useRecoveryRetry(loadError, loadNodes)
 
   async function loadNodes() {
     setLoading(true)
@@ -162,7 +164,6 @@ export default function AdminNodesPage() {
         : result.items[0]?.node_id ?? null)
     } catch (error) {
       setLoadError(error.message || 'Не удалось загрузить список нод')
-      toast.error(error.message || 'Не удалось загрузить список нод')
     } finally {
       setLoading(false)
     }

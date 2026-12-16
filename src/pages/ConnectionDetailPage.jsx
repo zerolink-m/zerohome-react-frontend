@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import {
   canManageConnection,
@@ -25,20 +25,22 @@ import ConnectionCredentials, {
 } from '../components/connections/ConnectionCredentials'
 import { colors } from '../styles/tokens'
 import { formatUnixTs } from '../utils/format'
-import { useLoadGate } from '../hooks/useLoadGate'
+import { useDetailRead } from '../hooks/useDetailRead'
 import PageLoader from '../components/PageLoader'
 
 export default function ConnectionDetailPage() {
   const { id } = useParams()
+  const auth = useAuth()
+  return <ConnectionDetails key={JSON.stringify([auth.uid, id])} id={id} auth={auth} />
+}
+
+function ConnectionDetails({ id, auth }) {
   const toast = useToast()
   const navigate = useNavigate()
-  const auth = useAuth()
 
   const [connection, setConnection] = useState(null)
   const current = connection != null && String(connection.id) === id
   const canManage = current && canManageConnection(connection, auth)
-  const [loading, setLoading] = useState(true)
-  const gate = useLoadGate(loading)
 
   const [name, setName] = useState('')
   const [enabled, setEnabled] = useState(1)
@@ -64,21 +66,10 @@ export default function ConnectionDetailPage() {
     setCredentials(connectionCredentialsFromMeta(data.provider, data.meta ?? undefined))
   }
 
-  useEffect(() => {
-    let cancelled = false
-    setLoading(true)
-    getConnection(id).then((data) => {
-      if (!cancelled) applyConnection(data)
-    }).catch((error) => {
-      if (cancelled) return
-      toast.error(describeApiError(error))
-      navigate('/#connections', { replace: true })
-    }).finally(() => {
-      if (!cancelled) setLoading(false)
-    })
-    return () => { cancelled = true }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id])
+  const { gate, retry } = useDetailRead(auth.uid, id, getConnection, applyConnection, error => {
+    toast.error(describeApiError(error))
+    navigate('/#connections', { replace: true })
+  })
 
   async function handleSaveMain(e) {
     e.preventDefault()
@@ -157,7 +148,7 @@ export default function ConnectionDetailPage() {
     }
   }
 
-  if (gate.busy) return <PageLoader gate={gate} />
+  if (gate.busy) return <PageLoader gate={gate} onRetry={retry} />
   if (!current) return null
 
   const provider = CONNECTION_PROVIDERS.find(({ value }) => value === connection.provider)

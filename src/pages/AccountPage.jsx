@@ -20,13 +20,14 @@ import CollapsibleSection from '../components/CollapsibleSection'
 import { colors } from '../styles/tokens'
 import { formatUnixTs, formatSessionDate } from '../utils/format'
 import DebugConsole from '../components/DebugConsole'
+import { useRecoveryRetry } from '../hooks/useRecoveryRetry'
 import { useLoadGate } from '../hooks/useLoadGate'
 import PageLoader from '../components/PageLoader'
 
 const invitationDeviceLabels = new Map([['cams', 'Камера'], ['switches', 'Выключатель'], ['connections', 'Соединение']])
 
 export default function AccountPage() {
-  const { profile, role, refreshProfile, uid, sid, logout } = useAuth()
+  const { profile, profileFailed, role, refreshProfile, uid, sid, logout } = useAuth()
   const settingsId = useId()
   useEffect(() => {
     if (window.location.hash === '#appearance') document.getElementById('appearance')?.scrollIntoView()
@@ -53,20 +54,26 @@ export default function AccountPage() {
   const [editingProfile, setEditingProfile] = useState(false)
 
   useEffect(() => {
-    if (profile) setForm({ name: profile.name, surname: profile.surname, password: '' })
-  }, [profile])
+    if (profile && !editingProfile) setForm({ name: profile.name, surname: profile.surname, password: '' })
+  }, [profile, editingProfile])
 
   const [filter, setFilter] = useState({ offset: 0, limit: DEFAULT_LIMIT })
   const [sessions, setSessions] = useState({ items: [], total: 0 })
   const [loadingSessions, setLoadingSessions] = useState(false)
-  const gate = useLoadGate(loadingSessions)
+  const [sessionsError, setSessionsError] = useState(null)
+  const gate = useLoadGate(loadingSessions, sessionsError)
   const [sessionsOpen, setSessionsOpen] = useState(false)
+  const retrySessions = () => setFilter(value => ({ ...value }))
+  useRecoveryRetry(sessionsOpen && sessionsError, retrySessions)
 
   const [invFilter, setInvFilter] = useState({ offset: 0, limit: DEFAULT_LIMIT })
   const [invitations, setInvitations] = useState({ items: [], total: 0 })
   const [loadingInvitations, setLoadingInvitations] = useState(false)
-  const gate2 = useLoadGate(loadingInvitations)
+  const [invitationsError, setInvitationsError] = useState(null)
+  const gate2 = useLoadGate(loadingInvitations, invitationsError)
   const [invitationsOpen, setInvitationsOpen] = useState(false)
+  const retryInvitations = () => setInvFilter(value => ({ ...value }))
+  useRecoveryRetry(invitationsOpen && invitationsError, retryInvitations)
   const [acceptTarget, setAcceptTarget] = useState(null)
   const [declineTarget, setDeclineTarget] = useState(null)
   const [deciding, setDeciding] = useState(false)
@@ -90,6 +97,7 @@ export default function AccountPage() {
     let cancelled = false
     async function load() {
       setLoadingInvitations(true)
+      setInvitationsError(null)
       try {
         const data = await listInvitations({ ...invFilter, search: invitationEmail, search_column: 'email', search_method: 'equals' })
         if (cancelled) return
@@ -100,7 +108,7 @@ export default function AccountPage() {
         }
         setInvitations({ items: data.items, total })
       } catch (e) {
-        if (!cancelled) toast.error(describeApiError(e))
+        if (!cancelled) setInvitationsError(describeApiError(e))
       } finally {
         if (!cancelled) setLoadingInvitations(false)
       }
@@ -154,7 +162,7 @@ export default function AccountPage() {
         push: 'telegram',
         push_metadata: { telegram: { bot_token: pushMeta.bot_token, telegram_id: Number(pushMeta.telegram_id) } },
       })
-      await refreshProfile()
+      await refreshProfile({ force: true })
       toast.success('Push-уведомления включены')
     } catch (e) {
       toast.error(describeApiError(e))
@@ -167,7 +175,7 @@ export default function AccountPage() {
     setSavingPush(true)
     try {
       await patchUser(uid, { push: null, push_metadata: null })
-      await refreshProfile()
+      await refreshProfile({ force: true })
       toast.success('Push-уведомления отключены')
     } catch (e) {
       toast.error(describeApiError(e))
@@ -182,11 +190,12 @@ export default function AccountPage() {
     let cancelled = false
     async function load() {
       setLoadingSessions(true)
+      setSessionsError(null)
       try {
         const res = await listSessions(uid, filter)
         if (!cancelled) setSessions(res)
       } catch (e) {
-        if (!cancelled) toast.error(e.message)
+        if (!cancelled) setSessionsError(describeApiError(e))
       } finally {
         if (!cancelled) setLoadingSessions(false)
       }
@@ -205,7 +214,7 @@ export default function AccountPage() {
       const body = { name: form.name, surname: form.surname }
       if (form.password) body.password = form.password
       await patchUser(uid, body)
-      await refreshProfile()
+      await refreshProfile({ force: true })
       setForm((f) => ({ ...f, password: '' }))
       setEditingProfile(false)
       toast.success('Профиль обновлён')
@@ -230,6 +239,9 @@ export default function AccountPage() {
     <div style={{ display: 'grid', gap: 24, maxWidth: 640 }}>
       <div>
         <h1 style={{ fontSize: 20, marginBottom: 16 }}>Профиль</h1>
+        {profileFailed && <p role="status">Не удалось обновить профиль.{' '}
+          <Button small onClick={() => refreshProfile()}>Повторить</Button>
+        </p>}
         <DashCard style={{ marginBottom: 16 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', justifyContent: 'space-between' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', minWidth: 0 }}>
@@ -293,7 +305,7 @@ export default function AccountPage() {
         onOpen={() => setSessionsOpen(true)}
       >
         {gate.busy ? (
-          <PageLoader gate={gate} compact />
+          <PageLoader gate={gate} compact onRetry={retrySessions} />
         ) : (
           <div style={{ display: 'grid', gap: 12 }}>
             {sessions.items.map((s) => (
@@ -340,7 +352,7 @@ export default function AccountPage() {
         {!invitationEmail ? (
           <div style={{ fontSize: '0.8125rem', color: 'var(--muted-text)' }}>Приглашения появятся после загрузки профиля.</div>
         ) : gate2.busy ? (
-          <PageLoader gate={gate2} compact />
+          <PageLoader gate={gate2} compact onRetry={retryInvitations} />
         ) : !invitations.items.some(isRecipient) ? (
           <div style={{ fontSize: 13, color: colors.white[4] }}>Нет входящих приглашений</div>
         ) : (

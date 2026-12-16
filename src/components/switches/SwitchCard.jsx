@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { Link } from 'react-router'
 import DashCard from '../DashCard'
+import Button from '../Button'
+import { useRecoveryRetry } from '../../hooks/useRecoveryRetry'
 import { useSwitchControl } from '../../hooks/useSwitchControl'
 import { ApiError } from '../../api/client'
 import { CODES } from '../../api/codes'
@@ -93,8 +95,9 @@ export default function SwitchCard({ switchItem }) {
   const [hover, setHover] = useState(false)
   const isSkud = switchItem.control_protocol === SKUD_PROTOCOL
   const supportsState = supportsSwitchState(switchItem.control_protocol)
-  const { data, loading, sending, pendingState, writeState, isCurrent } =
+  const { data, loading, sending, pendingState, writeState, isCurrent, readError, read } =
     useSwitchControl(switchItem.id, undefined, supportsState ? switchItem : null)
+  useRecoveryRetry(supportsState && readError?.httpStatus === 0 && !loading && !sending, () => read(true))
   const state = Number(Boolean(pendingState ?? data?.state))
   const busy = loading || sending
   const highlighted = switchItem.enabled || (!isSkud && state === 1)
@@ -104,7 +107,9 @@ export default function SwitchCard({ switchItem }) {
     const outcome = await writeState(state ? 0 : 1)
     if (!outcome || !isCurrent()) return
     const { error, result } = outcome
-    if (error instanceof ApiError && error.code === CODES.SERVER_ERROR) {
+    if (error?.httpStatus === 0 || error?.httpStatus >= 500) {
+      toast.warning('Команда не подтверждена. Обновите состояние перед повторной отправкой.')
+    } else if (error instanceof ApiError && error.code === CODES.SERVER_ERROR) {
       toast.error('Устройство не отвечает')
     } else if (error) {
       toast.error(describeDeviceError(error, 'Управление выключателем недоступно: устройство не найдено или доступ закрыт.'))
@@ -146,6 +151,8 @@ export default function SwitchCard({ switchItem }) {
 
       {isSkud ? (
         <OpenSwitchButton switchItem={switchItem} fullWidth />
+      ) : supportsState && readError ? (
+        <Button className="card-action" small loading={busy} onClick={() => read(true)}>Обновить состояние</Button>
       ) : supportsState ? (
         <ToggleButton
           state={state}

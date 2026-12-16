@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { isRecoverableRead } from '../hooks/useDetailRead'
+import { useRecoveryRetry } from '../hooks/useRecoveryRetry'
 import { useNavigate, useSearchParams } from 'react-router'
 import { useAuth } from '../context/AuthContext'
 import { listCams } from '../api/cams'
@@ -68,9 +70,13 @@ function buildQueryString(grid, slots) {
 }
 
 export default function CamMultiViewPage() {
+  const { uid, accessToken } = useAuth()
+  return <CamMultiView key={uid} accessToken={accessToken} />
+}
+
+function CamMultiView({ accessToken }) {
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
-  const { accessToken } = useAuth()
   const toast = useToast()
   // toast-объект пересоздаётся при каждом показе уведомления — через ref, чтобы это не перезагружало камеры.
   const toastRef = useRef(toast)
@@ -80,7 +86,9 @@ export default function CamMultiViewPage() {
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState(null)
   const [retry, setRetry] = useState(0)
-  const gate = useLoadGate(loading, loadError)
+  const gate = useLoadGate(loading, loadError && (loadError.message || 'Не удалось загрузить список камер'))
+  const retryList = () => setRetry(value => value + 1)
+  useRecoveryRetry(isRecoverableRead(loadError), retryList)
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [isFullscreen, setIsFullscreen] = useState(false)
   const pageRef = useRef(null)
@@ -117,7 +125,7 @@ export default function CamMultiViewPage() {
         }
         if (!cancelled) setCams([...all.values()])
       } catch (e) {
-        if (!cancelled) setLoadError(e.message || 'Не удалось загрузить список камер')
+        if (!cancelled) setLoadError(e)
       } finally {
         if (!cancelled) setLoading(false)
       }
@@ -270,7 +278,7 @@ export default function CamMultiViewPage() {
 
   if (gate.busy) {
     return (
-      <PageLoader gate={gate} onRetry={() => setRetry(value => value + 1)} />
+      <PageLoader gate={gate} onRetry={retryList} />
     )
   }
 

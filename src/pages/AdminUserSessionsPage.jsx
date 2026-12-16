@@ -11,6 +11,7 @@ import SearchBar from '../components/SearchBar'
 import Pagination from '../components/Pagination'
 import { colors } from '../styles/tokens'
 import { formatSessionDate } from '../utils/format'
+import { useRecoveryRetry } from '../hooks/useRecoveryRetry'
 import { useLoadGate } from '../hooks/useLoadGate'
 import PageLoader from '../components/PageLoader'
 
@@ -27,13 +28,22 @@ export default function AdminUserSessionsPage() {
   const current = result?.userId === userId && result?.filter === filter && result?.attempt === attempt ? result : null
   const data = current?.data
   const gate = useLoadGate(!current, current?.error)
+  useRecoveryRetry(current?.error, () => setAttempt(value => value + 1))
 
+  const [nameFailed, setNameFailed] = useState(false)
+  const [userAttempt, setUserAttempt] = useState(0)
+  useRecoveryRetry(nameFailed, () => setUserAttempt(value => value + 1))
   useEffect(() => {
-    getUser(userId)
-      .then(setUser)
-      .catch((e) => toast.error(e.message))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [userId])
+    let active = true
+    setUser(null)
+    setNameFailed(false)
+    getUser(userId).then(value => {
+      if (active) setUser(value)
+    }).catch(() => {
+      if (active) setNameFailed(true)
+    })
+    return () => { active = false }
+  }, [userId, userAttempt])
 
   useEffect(() => {
     let cancelled = false
@@ -81,6 +91,9 @@ export default function AdminUserSessionsPage() {
         <Button onClick={() => navigate('/admin/users')}>← к пользователям</Button>
       </div>
 
+      {nameFailed && <p role="status">Не удалось загрузить имя пользователя.{' '}
+        <Button small onClick={() => setUserAttempt(value => value + 1)}>Повторить</Button>
+      </p>}
       <SearchBar
         columns={SEARCH_COLUMNS.sessions}
         labels={SEARCH_COLUMN_LABELS.sessions}

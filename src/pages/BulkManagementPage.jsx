@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
+import { isRecoverableRead } from '../hooks/useDetailRead'
+import { useRecoveryRetry } from '../hooks/useRecoveryRetry'
 import { useSearchParams } from 'react-router'
 import { ApiError, describeApiError } from '../api/client'
 import { CODES } from '../api/codes'
@@ -64,6 +66,11 @@ function RecordingShareResult({ row, number }) {
   const [result, setResult] = useState(null)
   const [attempt, setAttempt] = useState(0)
   const { device_id: camId, filename } = row
+  function retryLookup() {
+    setResult(null)
+    setAttempt(previous => previous + 1)
+  }
+  useRecoveryRetry(result?.recoverable, retryLookup)
 
   useEffect(() => {
     let active = true
@@ -77,7 +84,7 @@ function RecordingShareResult({ row, number }) {
         if (matches.length !== 1 || !matches[0].id) throw new Error('Не удалось однозначно найти запись по имени файла.')
         if (active) setResult({ id: matches[0].id })
       } catch (error) {
-        if (active) setResult({ error: describeApiError(error) })
+        if (active) setResult({ error: describeApiError(error), recoverable: isRecoverableRead(error) })
       }
     }
     load()
@@ -89,10 +96,7 @@ function RecordingShareResult({ row, number }) {
     <div style={{ marginTop: 8 }}>
       <p role="alert" style={help}>Ссылка {number} создана. {result.error} Токен доступен ниже.</p>
       <LinkValue label={`Токен ссылки ${number}`} value={row.token} />
-      <Button small style={touch} onClick={() => {
-        setResult(null)
-        setAttempt(previous => previous + 1)
-      }}>Повторить поиск записи</Button>
+      <Button small style={touch} onClick={retryLookup}>Повторить поиск записи</Button>
     </div>
   )
   return <LinkValue label={`Новая ссылка ${number}`} value={shareUrl(row, false, result.id)} />
@@ -153,6 +157,7 @@ function BatchWorkspace({ type, resource, auth, userId }) {
   const [pending, setPending] = useState(null)
   const [result, setResult] = useState(null)
   const [problem, setProblem] = useState('')
+  const [failedRead, setFailedRead] = useState(null)
   const [draft, setDraft] = useState('')
   const busyRef = useRef(false)
   const current = response?.key === key ? response : null
@@ -163,6 +168,15 @@ function BatchWorkspace({ type, resource, auth, userId }) {
   const isRead = action === 'get' || action === 'getOne'
   const eligible = rows.filter(row => isRead || resource.canWrite(row, auth, userId))
   const ids = eligible.filter(row => selected.includes(byId(row))).map(byId)
+  const retryList = () => setRevision(value => value + 1)
+  useRecoveryRetry(current?.recoverable, retryList)
+  // A changed selection (even if later restored) invalidates the failed read.
+  const canRetrySelection = isRead && !busy && !pending && failedRead?.selection === selected &&
+    failedRead.action === action && failedRead.key === key
+  function retrySelection() {
+    if (canRetrySelection) execute({ action, ids })
+  }
+  useRecoveryRetry(canRetrySelection, retrySelection)
   const args = resource.scoped ? [userId] : []
 
   useEffect(() => {
@@ -175,7 +189,7 @@ function BatchWorkspace({ type, resource, auth, userId }) {
         return
       }
       setResponse({ key, data })
-    }).catch(error => { if (active) setResponse({ key, error: describeApiError(error) }) })
+    }).catch(error => { if (active) setResponse({ key, error: describeApiError(error), recoverable: isRecoverableRead(error) }) })
     return () => { active = false }
   }, [key, page, resource, userId])
 
@@ -194,6 +208,7 @@ function BatchWorkspace({ type, resource, auth, userId }) {
 
   async function execute(job) {
     if (busyRef.current) return
+    setFailedRead(null)
     busyRef.current = true
     setBusy(true)
     setProblem('')
@@ -242,7 +257,10 @@ function BatchWorkspace({ type, resource, auth, userId }) {
       const outcome = splitBulkResult(error instanceof ApiError ? error.data?.[resource.wireKey ?? type] : null)
       if (outcome.failed.length) setResult({ ...outcome, action: kind })
       const invitationConflict = type === 'invitations' && [CODES.INVITATION_ALREADY_EXISTS, CODES.INVITATION_OWNER_FORBIDDEN].includes(error?.code)
-      if (kind === 'create' && error instanceof ApiError && !invitationConflict) {
+      if (read && isRecoverableRead(error)) setFailedRead({ action: kind, selection: selected, key })
+      if (!read && isRecoverableRead(error)) {
+        setProblem('Нет подтверждения от сервера. Проверьте результат перед повторной отправкой.')
+      } else if (kind === 'create' && error instanceof ApiError && !invitationConflict) {
         setProblem(`Не удалось создать объекты (код ${error.code}). Проверьте формат и обязательные поля.`)
       } else setProblem(describeApiError(error))
     } finally {
@@ -254,6 +272,7 @@ function BatchWorkspace({ type, resource, auth, userId }) {
 
   function submitCreate(event) {
     event.preventDefault()
+    setFailedRead(null)
     try {
       const records = parseBulkRows(draft, max)
       setPending({ action: 'create', rows: records })
@@ -284,7 +303,7 @@ function BatchWorkspace({ type, resource, auth, userId }) {
         </div>
         {!current ? <p role="status" style={help}>Загрузка списка…</p> : current.error ? <div style={wrap}>
           <span role="alert">{current.error}</span>
-          <Button small onClick={() => setRevision(value => value + 1)}>Повторить</Button>
+          <Button small onClick={retryList}>Повторить</Button>
         </div> : rows.length === 0 ? <p style={help}>Объектов нет.</p> : (
           <ul style={{ listStyle: 'none', padding: 0, margin: 0 }}>
             {rows.map(row => {
@@ -330,6 +349,7 @@ function BatchWorkspace({ type, resource, auth, userId }) {
         </details>
       </DashCard>}
       {problem && <p role="alert" style={{ marginTop: 12 }}>{problem}</p>}
+      {canRetrySelection && <Button small style={touch} onClick={retrySelection}>Повторить получение сведений</Button>}
       <BatchResult result={result} type={type} onDismiss={() => setResult(null)} />
       <ConfirmDialog open={pending != null} title={`${confirmLabel}: ${pending?.ids?.length ?? pending?.rows?.length ?? 0}`} confirmLabel={confirmLabel}
         message={`${partial ? 'Подходящие объекты будут обработаны, даже если для остальных операция завершится ошибкой.' : 'Запрос выполняется без разрешения на частичный успех.'}${destructive && resource.deleteWarning ? ` ${resource.deleteWarning}` : ''}`}

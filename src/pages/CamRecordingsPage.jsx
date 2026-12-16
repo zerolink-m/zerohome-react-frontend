@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react'
+import { isRecoverableRead } from '../hooks/useDetailRead'
+import { useRecoveryRetry } from '../hooks/useRecoveryRetry'
 import { useParams, useSearchParams } from 'react-router'
 import { getCam, isUfanetCamera, listRecordings, recordingSnapshotUrl } from '../api/cams'
 import { ApiError } from '../api/client'
@@ -50,7 +52,7 @@ function CamRecordings({ id, role, uid }) {
   const [cam, setCam] = useState(null)
   const [camError, setCamError] = useState(null)
   const [camAttempt, setCamAttempt] = useState(0)
-  const camGate = useLoadGate(!cam, camError)
+  const camGate = useLoadGate(!cam, camError && describeDeviceError(camError, 'Камера не найдена или доступ к ней закрыт.'))
   const cloudArchive = isUfanetCamera(cam)
   const [result, setResult] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -58,6 +60,13 @@ function CamRecordings({ id, role, uid }) {
   const current = result?.key === requestKey ? result : null
   const data = current?.data
   const gate = useLoadGate(loading || !current, current?.error)
+  const retryCam = () => setCamAttempt(value => value + 1)
+  const retryList = () => {
+    setResult(null)
+    setRetry(value => value + 1)
+  }
+  useRecoveryRetry(isRecoverableRead(camError), retryCam)
+  useRecoveryRetry(current?.recoverable, retryList)
   const canShare = canManageDevice(cam, uid, role)
 
   useEffect(() => {
@@ -66,7 +75,7 @@ function CamRecordings({ id, role, uid }) {
     getCam(id)
       .then(value => { if (!cancelled) setCam(value) })
       .catch((e) => {
-        if (!cancelled) setCamError(describeDeviceError(e, 'Камера не найдена или доступ к ней закрыт.'))
+        if (!cancelled) setCamError(e)
       })
     return () => { cancelled = true }
   }, [id, camAttempt])
@@ -75,6 +84,7 @@ function CamRecordings({ id, role, uid }) {
     if (!cam || cloudArchive) return
     let cancelled = false
     async function load() {
+      setResult(null)
       setLoading(true)
       try {
         const res = await listRecordings(id, { offset, limit, from: from || undefined, to: to || undefined })
@@ -87,7 +97,7 @@ function CamRecordings({ id, role, uid }) {
         ) {
           setResult({ key: requestKey, unavailable: e.message })
         } else {
-          setResult({ key: requestKey, error: describeDeviceError(e, 'Локальный архив не найден или доступ к нему закрыт.') })
+          setResult({ key: requestKey, recoverable: isRecoverableRead(e), error: describeDeviceError(e, 'Локальный архив не найден или доступ к нему закрыт.') })
         }
       } finally {
         if (!cancelled) setLoading(false)
@@ -118,7 +128,7 @@ function CamRecordings({ id, role, uid }) {
         <Button to={`/cams/${id}`}>← к камере</Button>
       </div>
 
-      {camGate.busy ? <PageLoader gate={camGate} onRetry={() => setCamAttempt(value => value + 1)} /> : cloudArchive ? <CloudArchive camId={id} /> : (
+      {camGate.busy ? <PageLoader gate={camGate} onRetry={retryCam} /> : cloudArchive ? <CloudArchive camId={id} /> : (
         <>
           <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: 12 }}>
             <div style={{ minWidth: 200 }}>
@@ -140,7 +150,7 @@ function CamRecordings({ id, role, uid }) {
           </div>
 
           {gate.busy ? (
-            <PageLoader gate={gate} onRetry={() => setRetry(value => value + 1)} />
+            <PageLoader gate={gate} onRetry={retryList} />
           ) : current.unavailable ? (
             <p role="status" style={{ fontSize: 13, color: colors.white[4] }}>{current.unavailable}</p>
           ) : data.items.length === 0 ? (

@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { webrtcWsUrl, getIceServers } from '../../api/streaming'
 import { getValidAccessToken } from '../../api/client'
-import { markServerFailed, selectServer, servers, serverSettings } from '../../api/endpoints'
+import { selectServer, servers, serverSettings } from '../../api/endpoints'
 import { createWebRTCSignaling, WEBRTC_CLOSE } from '../../api/webrtcSignaling'
 import { debugLog } from '../../utils/debugLog'
 import { createWebrtcTrace, shortSdp, describeCandidate, maskUrl } from '../../utils/webrtcDebug'
+import { streamErrorDebug } from '../../utils/streamErrorDebug'
+import { createVideoWatchdog, inboundVideo, selectWebrtcServer, sourceCloseReason, websocketFailure } from '../../utils/webrtcPlayback'
 import VideoControls from './VideoControls'
 import StreamStages from './StreamStages'
 
@@ -19,14 +21,12 @@ const WEBRTC_STEPS = ['Запрос стрима', 'Сигналинг (offer/an
 
 export default function WebRTCPlayer({ camId, authToken, onError, onPlaying, onRetry, reconnectServer, excludeServers }) {
   const videoRef = useRef(null)
-  const pendingStreamRef = useRef(null)
   const connectionOptionsRef = useRef(null)
   connectionOptionsRef.current = { reconnectServer, excludeServers }
   const [status, setStatus] = useState('connecting')
   const [errorMessage, setErrorMessage] = useState('')
   const [failedStage, setFailedStage] = useState(null)
   const [stage, setStage] = useState(0)
-  const [firstFrame, setFirstFrame] = useState(false)
   const [policyRejected, setPolicyRejected] = useState(false)
   const stageRef = useRef(0)
   const traceRef = useRef(null) // отладочная трасса текущей попытки (WEBRTC_DEBUG)
@@ -47,7 +47,6 @@ export default function WebRTCPlayer({ camId, authToken, onError, onPlaying, onR
     setStatus('connecting')
     setErrorMessage('')
     setFailedStage(null)
-    setFirstFrame(false)
     setPolicyRejected(false)
 
     let cancelled = false
@@ -56,9 +55,14 @@ export default function WebRTCPlayer({ camId, authToken, onError, onPlaying, onR
     let openingTimeout = null
     let connectionTimeout = null
     let selected = null
-    let trackReceived = false
+    let videoTrack = null
     let connectionEstablished = false
     let statsInterval = null
+    let disconnectTimer = null
+    let watchdog = null
+    let inbound = null
+    let statsPending = false
+    let playing = false
     let failed = false
     let signalingError = null
     let receivedSignalingError = false
@@ -70,83 +74,76 @@ export default function WebRTCPlayer({ camId, authToken, onError, onPlaying, onR
     trace.stage(0, WEBRTC_STEPS[0])
     let tWsOpen = 0
     let firstMsgLogged = false
-    let firstFrameLogged = false
+    let firstFrameReady = false
     const videoEl = videoRef.current
     let frameCallback = null
-    const videoEvents = ['loadedmetadata', 'loadeddata', 'playing', 'waiting', 'stalled', 'error']
-    const onVideoEvent = (ev) => {
-      if (cancelled) return
-      if (ev.type === 'error') {
-        const err = videoEl?.error
-        trace.log('video: error', err ? { code: err.code, message: err.message } : undefined)
-      } else {
-        trace.log(`video: ${ev.type}`)
-      }
-      if (ev.type === 'playing' || ev.type === 'loadeddata') markFirstFrame('событие ' + ev.type)
-    }
-    function markFirstFrame(src) {
-      if (firstFrameLogged) return
-      firstFrameLogged = true
-      trace.log('первый кадр', src)
-      trace.stage(4, WEBRTC_STEPS[4])
+    const frameCallbacks = typeof videoEl.requestVideoFrameCallback === 'function'
+    const log = (event, fields = {}) => streamErrorDebug('webrtc', event, {
+      camId, nodeIndex: servers.indexOf(selected), stage: ['setup', 'signaling', 'ice', 'video', 'playing'][stageRef.current],
+      connectionState: pc?.connectionState, iceConnectionState: pc?.iceConnectionState,
+      hidden: document.hidden, online: navigator.onLine, ...inbound, ...fields,
+    })
+
+    function checkReady() {
+      if (cancelled || playing || !videoTrack || !connectionEstablished || !firstFrameReady) return
+      playing = true
+      bump(4)
       trace.summary()
-    }
-    if (trace.enabled && videoEl) {
-      videoEvents.forEach((e) => videoEl.addEventListener(e, onVideoEvent))
-      if (typeof videoEl.requestVideoFrameCallback === 'function') {
-        frameCallback = videoEl.requestVideoFrameCallback(() => {
-          frameCallback = null
-          if (!cancelled) markFirstFrame('requestVideoFrameCallback')
-        })
-      }
+      setStatus('playing')
+      onPlaying?.(selected.address)
     }
 
-    const checkReady = () => {
-      if (trackReceived && connectionEstablished && !cancelled) {
-        debugLog('webrtc', 'checkReady: both conditions met, setting status to playing')
-        setStatus('playing')
-        if (onPlaying) onPlaying()
+    function markFirstFrame(src) {
+      if (cancelled || !videoTrack || firstFrameReady) return
+      firstFrameReady = true
+      watchdog?.frame(performance.now())
+      trace.log('первый кадр', src)
+      checkReady()
+    }
 
-        // Запускаем периодический сбор статистики
-        if (pc && !statsInterval) {
-          statsInterval = setInterval(async () => {
-            if (cancelled || !pc) return
-            try {
-              const stats = await pc.getStats()
-              const inboundStats = []
-              stats.forEach(report => {
-                if (report.type === 'inbound-rtp' && report.kind === 'video') {
-                  inboundStats.push({
-                    bytesReceived: report.bytesReceived,
-                    packetsReceived: report.packetsReceived,
-                    packetsLost: report.packetsLost,
-                    framesReceived: report.framesReceived,
-                    framesDecoded: report.framesDecoded,
-                    framesDropped: report.framesDropped,
-                    jitter: report.jitter
-                  })
-                }
-              })
-              if (inboundStats.length > 0) {
-                debugLog('webrtc', 'stats', { inbound: inboundStats[0] })
-              }
-            } catch (e) {
-              debugLog('webrtc', 'failed to get stats', { error: e.message })
-            }
-          }, 5000) // каждые 5 секунд
-        }
-      } else {
-        debugLog('webrtc', 'checkReady: conditions not met', {
-          trackReceived,
-          connectionEstablished,
-          cancelled
-        })
+    function onFrame() {
+      if (cancelled) return
+      watchdog?.frame(performance.now())
+      markFirstFrame('requestVideoFrameCallback')
+      frameCallback = videoEl.requestVideoFrameCallback(onFrame)
+    }
+
+    const videoEvents = ['loadedmetadata', 'loadeddata', 'playing', 'waiting', 'stalled', 'error']
+    function onVideoEvent(ev) {
+      if (cancelled || !videoTrack) return
+      trace.log(`video: ${ev.type}`)
+      if (ev.type === 'error') {
+        fail('Ошибка воспроизведения WebRTC', { reason: 'video_error', mediaErrorCode: videoEl.error?.code })
+      } else if (!frameCallbacks && (ev.type === 'playing' || ev.type === 'loadeddata') && videoEl.videoWidth > 0) {
+        markFirstFrame(ev.type)
       }
+    }
+    videoEvents.forEach(e => videoEl.addEventListener(e, onVideoEvent))
+    const resetGrace = () => watchdog?.resume(performance.now())
+    document.addEventListener('visibilitychange', resetGrace)
+
+    function sampleVideo() {
+      if (cancelled || document.hidden) return
+      // Don't let a pending/rejected getStats() block the watchdog itself.
+      if (!statsPending && pc.getStats) {
+        statsPending = true
+        pc.getStats().then(stats => {
+          if (!cancelled) inbound = inboundVideo(stats)
+        }).catch(() => {}).finally(() => { statsPending = false })
+      }
+      const quality = videoEl.getVideoPlaybackQuality?.()
+      const presented = quality ? quality.totalVideoFrames - quality.droppedVideoFrames : videoEl.webkitDecodedFrameCount
+      const { stale, staleMs } = watchdog.sample(performance.now(), { ...inbound, presented }, frameCallbacks)
+      if (stale) fail(playing ? 'Видеопоток WebRTC завис' : 'Нет первого кадра WebRTC', {
+        reason: playing ? 'stale_video' : 'first_frame_timeout', staleMs,
+      })
     }
 
     const fail = (message, details) => {
       if (cancelled || failed) return
       failed = true
+      log('failure', { reason: details?.reason ?? 'connection_error', wsCloseCode: details?.wsCloseCode,
+        mediaErrorCode: details?.mediaErrorCode, staleMs: details?.staleMs })
       debugLog('webrtc', 'fail:', message)
       trace.log('ОШИБКА (fail)', { этап: stageRef.current, причина: message })
       setPolicyRejected(details?.wsCloseCode === WEBRTC_CLOSE.POLICY)
@@ -154,19 +151,21 @@ export default function WebRTCPlayer({ camId, authToken, onError, onPlaying, onR
       setStatus('error')
       setErrorMessage(message)
       cleanup()
-      onError?.(message, { serverAddress: selected?.address, ...details })
+      onError?.(message, { serverAddress: selected?.address, wasPlaying: playing, ...details })
     }
 
     const cleanup = () => {
       if (cancelled) return
       trace.log('очистка попытки (cleanup)')
-      if (trace.enabled && videoEl) videoEvents.forEach((e) => videoEl.removeEventListener(e, onVideoEvent))
+      clearTimeout(disconnectTimer)
+      document.removeEventListener('visibilitychange', resetGrace)
+      videoEvents.forEach((e) => videoEl.removeEventListener(e, onVideoEvent))
       if (frameCallback !== null) videoEl?.cancelVideoFrameCallback?.(frameCallback)
       trace.end()
       if (traceRef.current === trace) traceRef.current = null
       cancelled = true
-      pendingStreamRef.current = null
-      if (videoEl) videoEl.srcObject = null
+      if (videoTrack) videoTrack.onended = null
+      videoEl.srcObject = null
       clearTimeout(openingTimeout)
       clearTimeout(connectionTimeout)
       openingTimeout = connectionTimeout = null
@@ -192,11 +191,9 @@ export default function WebRTCPlayer({ camId, authToken, onError, onPlaying, onR
         }
         // With failover off, independent players still round-robin, but retries stay on their original node.
         const { reconnectServer, excludeServers } = connectionOptionsRef.current
-        selected = serverSettings.failover.enabled
-          ? selectServer('websocket', { exclude: excludeServers })
-          : servers.find(server => server.address === reconnectServer && server.supported.includes('websocket')) ?? selectServer('websocket')
+        selected = selectWebrtcServer({ servers, selectServer, failover: serverSettings.failover.enabled, reconnectServer, excludeServers })
         if (!selected) {
-          fail('Нет доступного сервера WebRTC', { noWebsocketServer: true })
+          fail('Нет доступного сервера WebRTC', { noWebsocketServer: true, reason: 'no_server' })
           return
         }
         const token = authToken || await getValidAccessToken()
@@ -232,78 +229,49 @@ export default function WebRTCPlayer({ camId, authToken, onError, onPlaying, onR
         // Handle incoming video track
         pc.ontrack = (event) => {
           if (cancelled) return
-          trace.log('ontrack', { kind: event.track?.kind, streams: event.streams.length })
-          debugLog('webrtc', 'received track', {
-            streams: event.streams.length,
-            hasVideoRef: !!videoRef.current,
-            hasStream: !!event.streams[0],
-            trackReceived: trackReceived,
-            connectionEstablished: connectionEstablished,
-            connectionState: pc.connectionState,
-            iceConnectionState: pc.iceConnectionState,
-            iceGatheringState: pc.iceGatheringState,
-            signalingState: pc.signalingState
-          })
-
-          if (event.streams[0]) {
-            if (videoRef.current) {
-              // videoRef уже готов — присваиваем сразу
-              videoRef.current.srcObject = event.streams[0]
-              trackReceived = true
-              setStatus('negotiating')
-              debugLog('webrtc', 'track assigned to video element immediately', {
-                trackReceived,
-                connectionEstablished,
-                willCallOnPlaying: trackReceived && connectionEstablished
-              })
-              checkReady()
-            } else {
-              // videoRef ещё не готов — сохраняем стрим для присвоения позже
-              pendingStreamRef.current = event.streams[0]
-              trackReceived = true
-              setStatus('negotiating')
-              debugLog('webrtc', 'track saved as pending (videoRef not ready yet)', {
-                trackReceived,
-                connectionEstablished,
-                willCallOnPlaying: trackReceived && connectionEstablished
-              })
-              checkReady()
-            }
-          } else {
-            debugLog('webrtc', 'track event has no streams', { event })
-          }
+          if (event.track.kind !== 'video') return
+          trace.log('ontrack', { kind: event.track.kind, streams: event.streams.length })
+          if (videoTrack) videoTrack.onended = null
+          videoTrack = event.track
+          videoEl.srcObject = event.streams[0] ?? new MediaStream([event.track])
+          if (frameCallbacks && frameCallback === null) frameCallback = videoEl.requestVideoFrameCallback(onFrame)
+          event.track.onended = () => fail('Видеодорожка WebRTC завершена', { reason: 'track_ended' })
+          checkReady()
         }
 
-        // Handle connection state changes
+        function checkConnection() {
+          if (cancelled) return
+          const states = [pc.connectionState, pc.iceConnectionState]
+          if (states.includes('failed')) {
+            fail('WebRTC подключение не удалось', { reason: 'ice_failed' })
+            return
+          }
+          if (states.includes('disconnected')) {
+            connectionEstablished = false
+            // ICE can transiently disconnect when changing networks.
+            disconnectTimer ??= setTimeout(() => fail('WebRTC подключение разорвано', { reason: 'disconnected' }), 4000)
+            return
+          }
+          const connected = pc.connectionState ? pc.connectionState === 'connected' : ['connected', 'completed'].includes(pc.iceConnectionState)
+          if (!connected) return
+          clearTimeout(disconnectTimer)
+          disconnectTimer = null
+          clearTimeout(connectionTimeout)
+          connectionEstablished = true
+          bump(3)
+          if (!watchdog) {
+            const now = performance.now()
+            watchdog = createVideoWatchdog(now)
+            if (firstFrameReady) watchdog.frame(now)
+            statsInterval = setInterval(sampleVideo, 1000)
+          }
+          checkReady()
+        }
+
         pc.onconnectionstatechange = () => {
           if (cancelled) return
           trace.log('connectionState', pc.connectionState)
-          debugLog('webrtc', 'connection state changed', {
-            state: pc.connectionState,
-            iceConnectionState: pc.iceConnectionState,
-            iceGatheringState: pc.iceGatheringState,
-            signalingState: pc.signalingState,
-            trackReceived: trackReceived,
-            connectionEstablished: connectionEstablished
-          })
-          if (pc.connectionState === 'connected') {
-            if (connectionTimeout) {
-              clearTimeout(connectionTimeout)
-              connectionTimeout = null
-            }
-            connectionEstablished = true
-            bump(3)
-            debugLog('webrtc', 'calling checkReady after connected', {
-              trackReceived,
-              connectionEstablished,
-              willCallOnPlaying: trackReceived && connectionEstablished
-            })
-            checkReady()
-          } else if (pc.connectionState === 'failed') {
-            fail('WebRTC подключение не удалось')
-          } else if (pc.connectionState === 'disconnected') {
-            fail('WebRTC подключение разорвано')
-          }
+          checkConnection()
         }
 
         debugLog('webrtc', 'connecting to signaling server', { wsUrl: maskUrl(wsUrl) })
@@ -327,7 +295,7 @@ export default function WebRTCPlayer({ camId, authToken, onError, onPlaying, onR
         openingTimeout = setTimeout(() => {
           if (cancelled || ws.readyState === WebSocket.OPEN) return
           trace.log('ТАЙМАУТ открытия WebSocket', { мс: connectTimeoutMs })
-          fail('Превышено время ожидания WebRTC соединения', { transportFailure: true })
+          fail('Превышено время ожидания WebRTC соединения', { transportFailure: true, reason: 'ws_timeout' })
         }, connectTimeoutMs)
         const signaling = createWebRTCSignaling((message) => ws.send(message))
 
@@ -338,7 +306,7 @@ export default function WebRTCPlayer({ camId, authToken, onError, onPlaying, onR
           connectionTimeout = setTimeout(() => {
             if (cancelled || pc.connectionState === 'connected') return
             trace.log('ТАЙМАУТ соединения WebRTC', { мс: WEBRTC_CONNECTION_TIMEOUT, этап: stageRef.current })
-            fail(signalingError || 'Превышено время ожидания WebRTC соединения')
+            fail(signalingError || 'Превышено время ожидания WebRTC соединения', { reason: 'negotiation_timeout' })
           }, WEBRTC_CONNECTION_TIMEOUT)
           debugLog('webrtc', 'websocket connected')
           tWsOpen = performance.now()
@@ -431,21 +399,18 @@ export default function WebRTCPlayer({ camId, authToken, onError, onPlaying, onR
         ws.onclose = (event) => {
           trace.log('ws.onclose', { code: event.code, reason: event.reason, wasClean: event.wasClean, cancelled })
           if (cancelled) return
-          debugLog('webrtc', 'websocket closed', { code: event.code })
-          if (event.code === WEBRTC_CLOSE.RESTARTED || event.code === WEBRTC_CLOSE.UNAVAILABLE) {
+          const reason = sourceCloseReason(event.code)
+          log('ws_close', { wsCloseCode: event.code, reason })
+          if (reason) {
             const fallback = event.code === WEBRTC_CLOSE.RESTARTED ? 'Источник WebRTC перезапущен' : 'Источник WebRTC недоступен'
-            fail(signalingError || fallback, { wsCloseCode: event.code })
+            fail(signalingError || fallback, { wsCloseCode: event.code, reason })
           } else if (event.code === WEBRTC_CLOSE.POLICY) {
             fail('Сервер отклонил подключение WebRTC', { wsCloseCode: event.code })
           } else {
-            // Code 1006 is also used for opaque upgrade failures; browsers do not expose HTTP status here.
-            const transportFailure = event.code === 1006 && !event.wasClean && !receivedSignalingError
-            if (transportFailure && trackReceived && connectionEstablished) {
-              // Existing media can keep playing even after losing its signaling socket.
-              if (serverSettings.failover.enabled) markServerFailed(selected.address, 'websocket')
-            } else if (!(trackReceived && connectionEstablished)) {
-              fail(signalingError || 'Соединение закрыто', { transportFailure, wsCloseCode: event.code })
-            }
+            const failure = websocketFailure(event, {
+              playing, mediaConnected: videoTrack && connectionEstablished, receivedSignalingError,
+            })
+            if (failure) fail(signalingError || 'Соединение закрыто', failure)
           }
         }
 
@@ -459,6 +424,8 @@ export default function WebRTCPlayer({ camId, authToken, onError, onPlaying, onR
         pc.oniceconnectionstatechange = () => {
           if (cancelled) return
           trace.log('iceConnectionState', pc.iceConnectionState)
+          checkConnection()
+          if (cancelled) return
           debugLog('webrtc', 'ice connection state changed', {
             iceConnectionState: pc.iceConnectionState,
             connectionState: pc.connectionState
@@ -500,17 +467,6 @@ export default function WebRTCPlayer({ camId, authToken, onError, onPlaying, onR
     return cleanup
   }, [camId, authToken, onError, onPlaying])
 
-  // Отдельный эффект для присвоения pendingStream когда videoRef становится доступен
-  useEffect(() => {
-    if (videoRef.current && pendingStreamRef.current) {
-      debugLog('webrtc', 'assigning pending stream to video element', {
-        hadPendingStream: !!pendingStreamRef.current
-      })
-      videoRef.current.srcObject = pendingStreamRef.current
-      pendingStreamRef.current = null
-    }
-  })
-
   const playing = status === 'playing'
 
   return (
@@ -520,8 +476,6 @@ export default function WebRTCPlayer({ camId, authToken, onError, onPlaying, onR
         autoPlay
         playsInline
         muted
-        onPlaying={() => setFirstFrame(true)}
-        onLoadedData={() => setFirstFrame(true)}
         style={{
           width: '100%',
           height: '100%',
@@ -532,7 +486,7 @@ export default function WebRTCPlayer({ camId, authToken, onError, onPlaying, onR
       <StreamStages
         steps={WEBRTC_STEPS}
         stage={stage}
-        finished={playing && firstFrame}
+        finished={playing}
         error={status === 'error' ? errorMessage : null}
         failedStage={failedStage}
         onRetry={policyRejected ? undefined : onRetry}

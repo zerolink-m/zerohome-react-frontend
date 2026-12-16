@@ -77,7 +77,20 @@ self.addEventListener('fetch', event => {
   if (request.method !== 'GET' || url.origin !== self.location.origin) return
 
   if (request.mode === 'navigate') {
-    event.respondWith(fetch(request, { cache: 'no-store' }))
+    // Do not cache authenticated HTML, share URLs or API responses. If the shell
+    // itself is unreachable, keep the route and try again when the browser returns.
+    if (request.destination === 'document' && request.headers.get('Accept')?.includes('text/html') &&
+        /^\/(?:$|(?:login|register|setup|cams|switches|connections|bulk|account|admin)(?:\/|$))/.test(url.pathname)) {
+      event.respondWith(fetch(request, { cache: 'no-store' }).catch(() => new Response(`<!doctype html>
+        <html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>Нет соединения · ZeroHome</title>
+        <style>body{font:16px system-ui;margin:12vh auto;padding:16px;max-width:32rem;color-scheme:light dark}button{font:inherit;padding:10px 16px}</style>
+        <h1>Нет соединения</h1><p>Не удалось открыть страницу. Проверьте подключение к сети.</p>
+        <button onclick="location.reload()">Повторить</button>
+        <script>window.addEventListener('online',()=>location.reload(),{once:true})</script></html>`, {
+        status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
+      })))
+    }
     return
   }
 

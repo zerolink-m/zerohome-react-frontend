@@ -8,7 +8,8 @@ import { timedFetch } from '../utils/timingsLog'
 // fetch с логом таймингов (VITE_TIMINGS_LOGGING) поверх WebRTC-трассы; выключено — обычный fetch.
 const apiFetch = (url, opts) => timedFetch(url, opts, tracedFetch)
 
-import { getBaseUrl, markServerFailed, selectServer, servers, serverSettings } from './endpoints'
+import { confirmRead, getBaseUrl, hasAvailableServer, markServerFailed, recoverHttpPool, reportImageFailure, reportNetworkFailure, selectServer, servers, serverSettings } from './endpoints'
+import { queuePhoto, queueSnapshot } from './imageQueue'
 export { getBaseUrl }
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
@@ -29,7 +30,9 @@ async function parseEnvelope(response) {
 async function readHostResponse(url, init, expectJson, expectImage) {
   const res = await apiFetch(url, init)
   throwIfAborted(init.signal)
-  const binary = !expectJson && res.ok && (!expectImage || (res.status === 200 && /^image\//i.test(res.headers.get('Content-Type') || '')))
+  const photo = !expectJson && /\/motion_events\/[^/]+\/photo(?:\?|$)/.test(url)
+  const imageStatus = res.status === 200 || (photo && init.headers.Range != null && res.status === 206)
+  const binary = !expectJson && res.ok && ((!expectImage && !photo) || (imageStatus && /^image\//i.test(res.headers.get('Content-Type') || '')))
   const blob = binary ? await res.blob() : null
   const json = binary ? null : await parseEnvelope(res)
   return { res, json, blob }
@@ -73,10 +76,34 @@ async function fetchHostAttempt(url, init, expectJson, expectImage, deadline, bu
   }
 }
 
+// A cancelled waiter must not cancel the shared credential-free health round.
+async function waitForPool(signal, deadline) {
+  let timer, cancel
+  try {
+    const interrupted = new Promise((_, reject) => {
+      cancel = () => reject(abortReason(signal))
+      signal?.addEventListener('abort', cancel, { once: true })
+      if (Number.isFinite(deadline)) timer = setTimeout(() => reject(new DOMException('HTTP total budget exhausted', 'TimeoutError')), Math.max(0, deadline - performance.now()))
+    })
+    await Promise.race([recoverHttpPool(), interrupted])
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', cancel)
+  }
+}
+
 // A server hint pins an operation to that HTTP endpoint (e.g. configuration fetched for a media attempt).
 async function hostFetch(path, init, { expectJson = true, expectImage = false, base } = {}) {
   const { enabled, requestTimeoutMs, totalTimeoutMs, maxAttempts } = serverSettings.failover
   const method = (init.method || 'GET').toUpperCase()
+  const slowEndpoint = /^\/(?:auth\/|cams\/[^/]+\/snapshot(?:\?|$)|motion_events\/[^/]+\/photo(?:\?|$))/.test(path)
+  const attemptMs = slowEndpoint ? Math.max(requestTimeoutMs, 12_000) : requestTimeoutMs
+  const lane = expectJson ? 'default' : 'image'
+  const readPath = expectJson && !base && method === 'GET' ? path : undefined
+  function reportFailure() {
+    if (!expectJson) reportImageFailure()
+    else if (!base) reportNetworkFailure(readPath)
+  }
   const limit = enabled && SAFE_METHODS.has(method) && !base ? (maxAttempts ?? Infinity) : 1
   const deadline = totalTimeoutMs == null ? Infinity : performance.now() + totalTimeoutMs
   const attempted = new Set()
@@ -84,30 +111,43 @@ async function hostFetch(path, init, { expectJson = true, expectImage = false, b
   if (base && !servers.some(server => server.address === base && server.supported.includes('http'))) {
     throw new Error('HTTP server is not configured in SERVERS')
   }
+  throwIfAborted(init.signal)
+  if (globalThis.window?.navigator?.onLine === false) {
+    reportNetworkFailure(readPath)
+    throw new Error('Offline')
+  }
+  if (!base && !hasAvailableServer('http')) await waitForPool(init.signal, deadline)
   while (attempted.size < limit) {
     throwIfAborted(init.signal)
     if (performance.now() >= deadline) break
-    const address = base || selectServer('http', { exclude: attempted })?.address
+    const address = base || selectServer('http', { exclude: attempted, lane })?.address
     if (!address || attempted.has(address)) break
     const started = performance.now()
     if (started >= deadline) break
     attempted.add(address)
-    const hostDeadline = started + requestTimeoutMs
+    const hostDeadline = started + attemptMs
     const budgetError = deadline < hostDeadline ? new DOMException('HTTP total budget exhausted', 'TimeoutError') : null
     try {
       const { res, json, blob } = await fetchHostAttempt(`${address}${path}`, init, expectJson, expectImage, Math.min(hostDeadline, deadline), budgetError)
       throwIfAborted(init.signal)
+      if (readPath && res.ok && json && isSuccess(json.code)) confirmRead(readPath)
       // A valid API rejection (including a CursedAPI 502) must not be retried on another host.
-      if (blob?.size || (json && (expectJson || !res.ok || !isSuccess(json.code)))) return { res, json, blob }
+      if (res.status === 429 || blob?.size || (json && (expectJson || !res.ok || !isSuccess(json.code)))) return { res, json, blob }
       lastResponse = { res, json: null, blob: null }
     } catch (error) {
       throwIfAborted(init.signal)
       // Running out of shared budget before this host's own timeout says nothing about its health.
-      if (budgetError && error === budgetError) throw error
+      if (budgetError && error === budgetError) {
+        reportFailure()
+        throw error
+      }
       lastError = error
     }
-    markServerFailed(address, 'http')
+    // Neither images nor pinned media metadata are evidence of an API outage.
+    if (expectJson && !base) markServerFailed(address, 'http')
+    if (globalThis.window?.navigator?.onLine === false) break
   }
+  if (attempted.size) reportFailure()
   if (lastResponse) return lastResponse
   throw lastError ?? new Error('No available HTTP server in SERVERS')
 }
@@ -357,7 +397,7 @@ export async function request(path, { method = 'GET', body, auth = true, allowNo
 
 // GET бинарного ресурса (изображение и т.п.) с заголовком Authorization — для эндпоинтов,
 // которые не принимают ?token=. Возвращает Blob; ошибки приходят обычным конвертом.
-export async function fetchAuthorizedBlob(path, { range, ifRange, signal, expectImage = false, _isRetry = false } = {}) {
+export async function fetchAuthorizedBlob(path, { range, ifRange, signal, expectImage = false, isVisible, _isRetry = false } = {}) {
   throwIfAborted(signal)
   try {
     await ensureValidAccessToken()
@@ -365,8 +405,23 @@ export async function fetchAuthorizedBlob(path, { range, ifRange, signal, expect
     // продолжаем с текущим токеном
   }
   const token = getAccessToken()
-  let res
+  const queue = expectImage ? queueSnapshot : queuePhoto
+  const key = JSON.stringify([path, token, range, ifRange])
+  return queue(key, signal, async sharedSignal => {
+    if (getAccessToken() !== token) throw new DOMException('Session changed', 'AbortError')
+    return loadBlob(path, { range, ifRange, signal: sharedSignal, expectImage, token })
+  }, isVisible).catch(error => {
+    throwIfAborted(signal)
+    if (!_isRetry && error.httpStatus === 401 && isSessionDead(error.code) && getAccessToken() && getAccessToken() !== token) {
+      return fetchAuthorizedBlob(path, { range, ifRange, signal, expectImage, isVisible, _isRetry: true })
+    }
+    throw error
+  })
+}
+
+async function loadBlob(path, { range, ifRange, signal, expectImage, token }) {
   const net = trackRequest()
+  let res
   let json, blob
   try {
     try {
@@ -387,9 +442,6 @@ export async function fetchAuthorizedBlob(path, { range, ifRange, signal, expect
   }
   const code = json?.code ?? CODES.SERVER_ERROR
   if (res.status === 401 && isSessionDead(code)) {
-    if (!_isRetry && getAccessToken() && getAccessToken() !== token) {
-      return fetchAuthorizedBlob(path, { range, ifRange, signal, expectImage, _isRetry: true })
-    }
     if (token) clear(token)
   }
   throw responseError(res, json)

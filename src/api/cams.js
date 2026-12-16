@@ -102,8 +102,8 @@ export function stopMotionDetection(camId) {
 }
 
 // Snapshot
-export function fetchCameraSnapshot(camId, signal) {
-  return fetchAuthorizedBlob(`/cams/${camId}/snapshot`, { signal, expectImage: true })
+export function fetchCameraSnapshot(camId, signal, isVisible) {
+  return fetchAuthorizedBlob(`/cams/${camId}/snapshot`, { signal, expectImage: true, isVisible })
 }
 
 export function snapshotUrl(camId, token = getAccessToken()) {

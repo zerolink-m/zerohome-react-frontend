@@ -3,12 +3,15 @@ import { getSupportedStreams, getSupportedStreamsRetryDelay } from '../../api/st
 import { getCam } from '../../api/cams'
 import { getAccessToken, subscribe as subscribeToAuth } from '../../api/authStore'
 import { CODES, isAuthError } from '../../api/codes'
-import { markServerFailed, selectServer, serverSettings } from '../../api/endpoints'
+import { markServerFailed, selectServer, servers, serverSettings } from '../../api/endpoints'
 import { WEBRTC_CLOSE } from '../../api/webrtcSignaling'
 import { checkWebRTCAvailability, subscribeToWebRTCChanges } from '../../api/webrtcCheck'
 import { checkBrowserSupport, selectBestFormat, getFormatDescription } from '../../utils/streamFormats'
 import { useTheme } from '../../context/ThemeContext'
 import { debugLog } from '../../utils/debugLog'
+import { streamErrorDebug } from '../../utils/streamErrorDebug'
+import { sourceCloseReason, sourceRetryFactor } from '../../utils/webrtcPlayback'
+import { scheduleStreamRetry } from '../../utils/streamRetry'
 import WebRTCPlayer from './WebRTCPlayer'
 import { webrtcLog } from '../../utils/webrtcDebug'
 import HLSPlayer from './HLSPlayer'
@@ -78,7 +81,7 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
   const [showFormatSelector, setShowFormatSelector] = useState(false)
   const [attempt, setAttempt] = useState(0) // счётчик попыток — перемонтирует плеер
   const [reconnectMsg, setReconnectMsg] = useState('')
-  const retryTimerRef = useRef(null)
+  const cancelRetryRef = useRef(null)
   const [forcedFormat, setForcedFormat] = useState(null)
   const forcedRef = useRef(null)
   forcedRef.current = forcedFormat
@@ -102,13 +105,13 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
       websocketRetriesRef.current = 0
       webrtcRejectedRef.current = false
       cycleRef.current = 0
-      clearTimeout(retryTimerRef.current)
-      retryTimerRef.current = null
+      cancelRetryRef.current?.()
+      cancelRetryRef.current = null
     }
   }, [camId, authToken, accountToken, publicShare])
   useLayoutEffect(() => () => {
-    clearTimeout(retryTimerRef.current)
-    retryTimerRef.current = null
+    cancelRetryRef.current?.()
+    cancelRetryRef.current = null
   }, [selectedFormat?.format])
   const [isFullscreen, setIsFullscreen] = useState(false)
 
@@ -230,17 +233,20 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
     return priority.filter(f => support[f] && formatsRef.current.some(s => s.enabled && s.format === f))
   }, [])
 
-  const retryAfterFailure = useCallback((message, { code, wsCloseCode, transportFailure, serverAddress } = {}) => {
-    if (retryTimerRef.current !== null) return // повторная попытка уже запланирована
+  const retryAfterFailure = useCallback((message, { code, wsCloseCode, transportFailure, serverAddress, reason, wasPlaying } = {}) => {
+    if (cancelRetryRef.current !== null) return // повторная попытка уже запланирована
     const current = currentFormatRef.current
     const isWebrtc = current === 'webrtc'
     let alternateWebsocket = false
+    const offline = navigator.onLine === false
     if (isWebrtc) {
       websocketRetriesRef.current += 1
       if (!serverSettings.failover.enabled) {
         if (serverAddress) reconnectServerRef.current = { camId, authToken, accountToken, publicShare, address: serverAddress }
-      } else if (transportFailure && serverAddress) {
-        markServerFailed(serverAddress, 'websocket')
+      } else if (serverAddress && !offline && (transportFailure || (!wasPlaying && ['first_frame_timeout', 'negotiation_timeout', 'ice_failed'].includes(reason)))) {
+        // Decoder/ICE failures are specific to this player, not evidence that
+        // other cameras should avoid the whole signaling server.
+        if (transportFailure) markServerFailed(serverAddress, 'websocket')
         // Exclude nodes already tried this round even when the shared cooldown is zero or has elapsed.
         failedWebsocketsRef.current.add(serverAddress)
         alternateWebsocket = !!selectServer('websocket', { exclude: failedWebsocketsRef.current, advance: false })
@@ -250,66 +256,56 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
     debugLog('stream', 'format failed', { format: current, message })
     webrtcLog('ошибка формата, автопереподключение', { format: current, причина: message })
 
-    if (isWebrtc && (alternateWebsocket || wsCloseCode === WEBRTC_CLOSE.RESTARTED || wsCloseCode === WEBRTC_CLOSE.UNAVAILABLE)) {
-      setIsPlaying(false)
-      setReconnectMsg(message)
-      retryTimerRef.current = setTimeout(() => {
-        retryTimerRef.current = null
+    setIsPlaying(false)
+    setReconnectMsg(message || 'Ошибка потока')
+    const schedule = (nextFormat, delayMs, retryReason) => {
+      streamErrorDebug(current, 'retry_scheduled', {
+        camId, nextFormat, delayMs, forced: !!forcedRef.current, reason: retryReason, wsCloseCode,
+        attempt: isWebrtc ? websocketRetriesRef.current : Math.max(1, cycleRef.current),
+        nodeIndex: servers.findIndex(server => server.address === serverAddress),
+      })
+      cancelRetryRef.current = scheduleStreamRetry(delayMs, () => {
+        cancelRetryRef.current = null
+        setSelectedFormat(makeFormat(formatsRef.current, nextFormat))
         setAttempt(a => a + 1)
-      }, websocketRetryDelay((wsCloseCode === WEBRTC_CLOSE.UNAVAILABLE ? 4 : 1) * websocketRetriesRef.current))
+      })
+    }
+    if (offline && wsCloseCode !== WEBRTC_CLOSE.POLICY) {
+      schedule(current, 0, 'offline')
       return
     }
-
-    if (!forcedRef.current && code === CODES.CLOUD_CAMERA_REQUIRES_HLS && checkBrowserSupport().hls) {
-      const hls = formatsRef.current.find(f => f.enabled && f.format === 'hls')
-      if (hls) {
-        setIsPlaying(false)
-        setReconnectMsg(message)
-        setSelectedFormat(hls)
-        setAttempt(a => a + 1)
-        return
-      }
+    const sourceFactor = sourceRetryFactor(wsCloseCode, websocketRetriesRef.current, !!forcedRef.current)
+    if (isWebrtc && (alternateWebsocket || sourceFactor)) {
+      const factor = sourceFactor ?? 1
+      schedule(current, websocketRetryDelay(factor * websocketRetriesRef.current), alternateWebsocket ? 'failover' : sourceCloseReason(wsCloseCode))
+      return
     }
-
     if (forcedRef.current) {
-      // Принудительный режим: всегда стучимся только в выбранный формат, игнорируя любые условия
-      setIsPlaying(false)
-      setReconnectMsg(message || 'Ошибка потока')
       cycleRef.current += 1
       const delay = isWebrtc ? websocketRetryDelay(2 * websocketRetriesRef.current) : Math.min(1000 * cycleRef.current, 5000)
-      retryTimerRef.current = setTimeout(() => {
-        retryTimerRef.current = null
-        setSelectedFormat(makeFormat(formatsRef.current, forcedRef.current))
-        setAttempt(a => a + 1)
-      }, delay)
-      webrtcLog('повтор запланирован (принудительный формат)', { format: current, задержка_мс: delay })
+      schedule(forcedRef.current, delay, 'forced')
       return
     }
-
+    if (code === CODES.CLOUD_CAMERA_REQUIRES_HLS && current !== 'hls' && checkBrowserSupport().hls &&
+        formatsRef.current.some(f => f.enabled && f.format === 'hls')) {
+      schedule('hls', 0, 'cloud_requires_hls')
+      return
+    }
     const order = buildOrder()
     if (!order.length) order.push(current)
     const idx = order.indexOf(current)
     const nextIdx = (idx + 1) % order.length
-    const wrapped = idx === -1 ? false : idx + 1 >= order.length
+    const wrapped = idx >= 0 && idx + 1 >= order.length
     if (wrapped) cycleRef.current += 1
     const delay = isWebrtc && order[nextIdx] === 'webrtc'
       ? websocketRetryDelay(3 * websocketRetriesRef.current)
       : wrapped ? Math.min(1500 * cycleRef.current, 10000) : 300
-    webrtcLog('повтор запланирован', { из: current, в: order[nextIdx], задержка_мс: delay, круг: cycleRef.current })
-
-    setIsPlaying(false)
-    setReconnectMsg(message || 'Ошибка потока')
-    retryTimerRef.current = setTimeout(() => {
-      retryTimerRef.current = null
-      const next = formatsRef.current.find(f => f.enabled && f.format === order[nextIdx])
-      if (next) setSelectedFormat(next)
-      setAttempt(a => a + 1)
-    }, delay)
+    schedule(order[nextIdx], delay, sourceCloseReason(wsCloseCode) ?? 'auto')
   }, [authToken, accountToken, camId, publicShare, buildOrder])
 
   const handleShareForbidden = useCallback(() => {
-    clearTimeout(retryTimerRef.current)
-    retryTimerRef.current = null
+    cancelRetryRef.current?.()
+    cancelRetryRef.current = null
     accessCheckRef.current = {}
     setAccessStatus('share-forbidden')
     setIsPlaying(false)
@@ -318,7 +314,7 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
   }, [])
 
   const handleError = useCallback(async (message, details) => {
-    if (retryTimerRef.current !== null || accessCheckRef.current) return
+    if (cancelRetryRef.current !== null || accessCheckRef.current) return
     const policyRejected = details?.wsCloseCode === WEBRTC_CLOSE.POLICY
     const stop = (status) => {
       accessCheckRef.current = {} // Block further failures and format switches for this stream identity.
@@ -334,7 +330,7 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
     }
 
     // No socket was attempted while the pool was cooling down. Don't poll camera access at every retry.
-    if (details?.noWebsocketServer) {
+    if (details?.noWebsocketServer || (!policyRejected && navigator.onLine === false)) {
       retryAfterFailure(message, details)
       return
     }
@@ -373,21 +369,25 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
     retryAfterFailure(message, details)
   }, [camId, accountToken, buildOrder, retryAfterFailure])
 
-  const handlePlaying = useCallback(() => {
-    if (accessCheckRef.current) return
+  const handlePlaying = useCallback((serverAddress) => {
+    if (accessCheckRef.current || cancelRetryRef.current) return
     cycleRef.current = 0
     if (currentFormatRef.current === 'webrtc') {
+      reconnectServerRef.current = { camId, authToken, accountToken, publicShare, address: serverAddress }
       websocketRetriesRef.current = 0
       failedWebsocketsRef.current.clear()
     }
     setReconnectMsg('')
     setIsPlaying(true)
-  }, [])
+  }, [camId, authToken, accountToken, publicShare])
 
-  const retryWebrtcNow = () => {
+  const retryStreamNow = () => {
     if (accessCheckRef.current) return
-    clearTimeout(retryTimerRef.current)
-    retryTimerRef.current = null
+    cancelRetryRef.current?.()
+    cancelRetryRef.current = null
+    websocketRetriesRef.current = 0
+    cycleRef.current = 0
+    setReconnectMsg('')
     setAttempt(a => a + 1)
   }
 
@@ -397,15 +397,17 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
     setForcedFormat(nextForced)
     forcedRef.current = nextForced
     manualFormatRef.current = format.format
-    clearTimeout(retryTimerRef.current)
-    retryTimerRef.current = null
+    cancelRetryRef.current?.()
+    cancelRetryRef.current = null
     cycleRef.current = 0
     websocketRetriesRef.current = 0
-    reconnectServerRef.current = null
+    if (format.format !== 'webrtc') reconnectServerRef.current = null
     failedWebsocketsRef.current.clear()
     setSelectedFormat(format)
     setShowFormatSelector(false)
     formatButtonRef.current?.focus()
+    // Locking/unlocking even during startup must not tear down a healthy connection.
+    if (format.format === currentFormatRef.current && nextForced !== forcedFormat && !reconnectMsg) return
     setIsPlaying(false)
     setReconnectMsg('')
     setAttempt(a => a + 1)
@@ -419,8 +421,8 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
       setForcedFormat(null)
       setForceChoice(false)
     }
-    clearTimeout(retryTimerRef.current)
-    retryTimerRef.current = null
+    cancelRetryRef.current?.()
+    cancelRetryRef.current = null
     cycleRef.current = 0
     websocketRetriesRef.current = 0
     reconnectServerRef.current = null
@@ -491,7 +493,7 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
             authToken={authToken}
             onError={handleError}
             onPlaying={handlePlaying}
-            onRetry={retryWebrtcNow}
+            onRetry={retryStreamNow}
           />
         </>
       )}
@@ -505,6 +507,7 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
             authToken={authToken}
             onError={handleError}
             onPlaying={handlePlaying}
+            onRetry={retryStreamNow}
             onLatency={handleLatency}
             onForbidden={publicShare ? handleShareForbidden : undefined}
           />
@@ -516,6 +519,7 @@ export default function VideoStreamUniversal({ camId, authToken, children, laten
           {debugLog('stream', 'rendering FMP4Player component')}
           <FMP4Player
             key={`fmp4-${camId}-${attempt}`}
+            onRetry={retryStreamNow}
             camId={camId}
             authToken={authToken}
             onError={handleError}

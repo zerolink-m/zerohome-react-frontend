@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { useRecoveryRetry } from '../hooks/useRecoveryRetry'
 import Spinner from './Spinner'
 import Button from './Button'
 import { colors } from '../styles/tokens'
@@ -14,14 +15,16 @@ export default function PhotoFrame({ src, load, alt = '', style, imgStyle, class
   const [url, setUrl] = useState(null)
   const [status, setStatus] = useState('loading') // loading | ready | error
 
+  useRecoveryRetry(status === 'error', () => setAttempt(value => value + 1))
   useEffect(() => {
+    const controller = new AbortController()
     let cancelled = false
     let objectUrl = null
     setStatus('loading')
     setUrl(null)
     const t0 = isTimingsLogging ? performance.now() : 0
     if (load) {
-      load()
+      load(controller.signal)
         .then((blob) => {
           if (cancelled) return
           if (t0) tlog('фото', alt || 'blob', `${Math.round(performance.now() - t0)}ms, ${fmtBytes(blob.size)}, источник: см. строку API`)
@@ -37,6 +40,7 @@ export default function PhotoFrame({ src, load, alt = '', style, imgStyle, class
     }
     return () => {
       cancelled = true
+      controller.abort()
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

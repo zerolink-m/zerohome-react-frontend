@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { getCam, isUfanetCamera } from '../api/cams'
 import { canManageDevice, describeDeviceError } from '../utils/deviceAccess'
@@ -10,7 +10,7 @@ import VideoStreamUniversal from '../components/cams/VideoStreamUniversal'
 import PTZControl from '../components/cams/PTZControl'
 import ShareLinkDialog from '../components/cams/ShareLinkDialog'
 import { useIsMobile } from '../hooks/useIsMobile'
-import { useLoadGate } from '../hooks/useLoadGate'
+import { useDetailRead } from '../hooks/useDetailRead'
 import PageLoader from '../components/PageLoader'
 
 export default function CamLiveViewPage() {
@@ -25,34 +25,15 @@ function CamLiveView({ id, uid, role }) {
   const isMobile = useIsMobile()
 
   const [cam, setCam] = useState(null)
-  const [loading, setLoading] = useState(true)
-  const gate = useLoadGate(loading)
   const [sharing, setSharing] = useState(false)
   const [ptzUnsupported, setPtzUnsupported] = useState(false)
 
-  useEffect(() => {
-    let cancelled = false
-    async function load() {
-      setLoading(true)
-      try {
-        const data = await getCam(id)
-        if (!cancelled) setCam(data)
-      } catch (e) {
-        if (cancelled) return
-        toast.error(describeDeviceError(e, 'Камера не найдена или доступ к ней закрыт.'))
-        navigate('/#cams')
-      } finally {
-        if (!cancelled) setLoading(false)
-      }
-    }
-    load()
-    return () => {
-      cancelled = true
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id])
+  const { gate, retry } = useDetailRead(uid, id, getCam, setCam, error => {
+    toast.error(describeDeviceError(error, 'Камера не найдена или доступ к ней закрыт.'))
+    navigate('/#cams')
+  })
 
-  if (gate.busy) return <PageLoader gate={gate} />
+  if (gate.busy) return <PageLoader gate={gate} onRetry={retry} />
   if (!cam || String(cam.id) !== String(id)) return null
   const canShare = canManageDevice(cam, uid, role)
   const isUfanet = isUfanetCamera(cam)

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { acceptInvitation, declineInvitation, listPendingInvitations } from '../api/invitations'
 import { describeApiError } from '../api/client'
 import { DEFAULT_LIMIT } from '../api/pagination'
+import { useRecoveryRetry } from '../hooks/useRecoveryRetry'
 import { useToast } from '../context/ToastContext'
 import { refreshDeviceAccess } from '../utils/dashboardRefresh'
 import DashCard from './DashCard'
@@ -55,6 +56,7 @@ export default function PendingInvitations({ uid, refreshKey }) {
   }
 
   const current = result?.uid === uid ? result : null
+  useRecoveryRetry(current?.error && !saving, () => setRevision(value => value + 1))
   if (current?.error) return (
     <DashCard style={{ marginBottom: 24 }}>
       <h2 style={{ fontSize: '1.125rem', marginBottom: 12 }}>Ожидающие приглашения</h2>

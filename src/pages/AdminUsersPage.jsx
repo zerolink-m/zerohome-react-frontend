@@ -13,6 +13,7 @@ import Toggle from '../components/Toggle'
 import ConfirmDialog from '../components/ConfirmDialog'
 import { colors } from '../styles/tokens'
 import { formatUnixTs } from '../utils/format'
+import { useRecoveryRetry } from '../hooks/useRecoveryRetry'
 import { useLoadGate } from '../hooks/useLoadGate'
 import PageLoader from '../components/PageLoader'
 
@@ -135,6 +136,7 @@ export default function AdminUsersPage() {
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState(null)
   const gate = useLoadGate(loading, loadError)
+  useRecoveryRetry(loadError, load)
   const [creating, setCreating] = useState(false)
   const [editingId, setEditingId] = useState(null)
   const [deleteTarget, setDeleteTarget] = useState(null)
@@ -147,8 +149,7 @@ export default function AdminUsersPage() {
       const res = await listUsers(filter)
       setData(res)
     } catch (e) {
-      toast.error(e.message)
-      setLoadError(e.message)
+      setLoadError(e.message || 'Не удалось загрузить список пользователей')
     } finally {
       setLoading(false)
     }

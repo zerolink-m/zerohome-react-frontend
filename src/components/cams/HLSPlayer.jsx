@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import StreamStages from './StreamStages'
 import { hlsPlaylistUrl } from '../../api/streaming'
-import { chooseMediaServer, markServerFailed } from '../../api/endpoints'
-import { debugLog, DEBUG_LOGGING } from '../../utils/debugLog'
-import { diagnoseNativeHls } from '../../utils/hlsDiagnostics'
+import { chooseMediaServer, markMediaServerFailed, servers } from '../../api/endpoints'
+import { debugLog } from '../../utils/debugLog'
+import { streamErrorDebug, streamErrorDebugEnabled } from '../../utils/streamErrorDebug'
+import { watchLivePlayback, playbackSample } from '../../utils/livePlayback'
+import { diagnoseNativeHls, mediaTransportFailure } from '../../utils/hlsDiagnostics'
 import { ensureServerClock, getServerNowSeconds, hasServerClock, toEpochSeconds } from '../../api/serverTime'
 
 // Имя сегмента: seg_<seq>_<timestamp>.ts. Считаем, что timestamp — время начала сегмента (UTC).
@@ -42,511 +44,253 @@ export function isHlsTransportFailure(Hls, data, playlistUrl, base) {
   return !contentType.toLowerCase().includes('json')
 }
 
-export default function HLSPlayer({ camId, authToken, onError, onPlaying, onLatency, onForbidden }) {
+export default function HLSPlayer({ camId, authToken, onError, onPlaying, onLatency, onForbidden, onRetry }) {
   const videoRef = useRef(null)
   const onLatencyRef = useRef(onLatency)
   onLatencyRef.current = onLatency
-  const hlsRef = useRef(null)
   const [status, setStatus] = useState('connecting')
   const [errorMessage, setErrorMessage] = useState('')
   const [stage, setStage] = useState(0)
   const [failedStage, setFailedStage] = useState(null)
-  const [attempt, setAttempt] = useState(0)
-  const stageRef = useRef(0)
-  // Реальные этапы (только растут): 0 — запрос плейлиста, 1 — манифест/метаданные получены,
-  // 2 — первый сегмент загружен (canplay), 3 — воспроизведение (playing).
-  const bump = (n) => {
-    if (n > stageRef.current) {
-      stageRef.current = n
-      setStage(n)
-    }
-  }
 
-  function retry() {
-    stageRef.current = 0
+  useEffect(() => {
+    const video = videoRef.current
+    if (!camId || !video) return
+    const base = chooseMediaServer()
+    const nodeIndex = servers.findIndex(server => server.address === base)
+    let mode = video.canPlayType('application/vnd.apple.mpegurl') ? 'native' : 'hls.js'
+    let cancelled = false
+    let hls = null
+    let currentStage = 0
+    let recovering = false
+    let probing = false
+    const controller = new AbortController()
     setStage(0)
     setFailedStage(null)
     setErrorMessage('')
     setStatus('connecting')
-    setAttempt((a) => a + 1)
-  }
-
-  useEffect(() => {
-    debugLog('hls', 'HLSPlayer useEffect triggered', {
-      camId,
-      hasAuthToken: !!authToken,
-      hasOnError: !!onError,
-      hasOnPlaying: !!onPlaying
-    })
-
-    if (!camId) {
-      debugLog('hls', 'no camId provided, exiting')
-      return
+    const bump = (next) => {
+      if (!cancelled && next > currentStage) {
+        clearTimeout(manifestTimer)
+        currentStage = next
+        setStage(next)
+      }
     }
-
-    const video = videoRef.current
-    const base = chooseMediaServer()
-    let cancelled = false
     const videoListeners = []
     const listen = (event, handler) => {
       video.addEventListener(event, handler)
       videoListeners.push([event, handler])
     }
-    let statsInterval = null
     let latencyInterval = null
-    let nativeProbe = null
-    let nativeProbeTimer = null
-
-    const fail = (message) => {
+    const report = (event, fields = {}) => {
+      if (!cancelled && streamErrorDebugEnabled('hls')) {
+        streamErrorDebug('hls', event, { camId, nodeIndex, mode, stage: String(currentStage), ...playbackSample(video), ...fields })
+      }
+    }
+    const fail = (message, reason) => {
       if (cancelled) return
-      debugLog('hls', 'fail:', message)
-      setFailedStage(stageRef.current)
+      report('failure', { reason })
+      setFailedStage(currentStage)
       setStatus('error')
       setErrorMessage(message)
       cleanup()
-      if (onError) onError(message)
+      onError?.(message, { reason, serverAddress: base })
+    }
+    let manifestTimer
+    let stopWatch
+    const startWatch = () => {
+      manifestTimer = setTimeout(() => {
+        if (!probing) fail('Плейлист HLS не загрузился вовремя', 'manifest-timeout')
+      }, 15_000)
+      stopWatch = watchLivePlayback(video, {
+        onProgress() {
+          if (cancelled || probing) return
+          bump(3)
+          setStatus('playing')
+          onPlaying?.()
+        },
+        onStall(sample) {
+          if (cancelled || probing) return
+          report('stall', sample)
+          fail('Воспроизведение HLS остановилось', 'no-frames')
+        },
+      })
+    }
+
+    const detach = () => {
+      clearTimeout(manifestTimer)
+      stopWatch?.()
+      videoListeners.forEach(([event, handler]) => video.removeEventListener(event, handler))
+      videoListeners.length = 0
+      clearInterval(latencyInterval)
+      if (onLatencyRef.current) onLatencyRef.current(null)
+      hls?.destroy()
+      video.pause()
+      video.removeAttribute('src')
+      video.load()
     }
 
     const cleanup = () => {
       if (cancelled) return
       cancelled = true
-      clearTimeout(nativeProbeTimer)
-      nativeProbe?.abort()
-      videoListeners.forEach(([event, handler]) => video.removeEventListener(event, handler))
-      if (statsInterval) {
-        clearInterval(statsInterval)
-        statsInterval = null
-      }
-      if (latencyInterval) {
-        clearInterval(latencyInterval)
-        latencyInterval = null
-      }
-      if (onLatencyRef.current) onLatencyRef.current(null)
-      if (hlsRef.current) {
-        debugLog('hls', 'destroying hls instance')
-        hlsRef.current.destroy()
-        hlsRef.current = null
-      }
-      if (video) {
-        video.pause()
-        video.removeAttribute('src')
-        video.load()
-      }
+      controller.abort()
+      detach()
     }
 
-    async function start() {
-      if (!video) {
-        debugLog('hls', 'no video element reference')
-        return
-      }
-
-      debugLog('hls', 'video element ready, starting player')
-
-      const playlistUrl = hlsPlaylistUrl(camId, authToken, base)
-
-      // Сначала проверяем нативную поддержку HLS (Safari) - hls.js не нужен
-      if (video.canPlayType('application/vnd.apple.mpegurl')) {
-        // Нативная поддержка HLS (Safari)
-        debugLog('hls', 'using native HLS support (Safari)')
-        try {
-          listen('loadstart', () => {
-            if (cancelled) return
-            debugLog('hls', 'native: loadstart event')
-          })
-
-          listen('loadedmetadata', () => {
-            if (cancelled) return
-            bump(1)
-            debugLog('hls', 'native: metadata loaded', {
-              duration: video.duration,
-              videoWidth: video.videoWidth,
-              videoHeight: video.videoHeight
-            })
-            video.play().catch((e) => {
-              debugLog('hls', 'native: autoplay prevented', {
-                error: e.message,
-                name: e.name
-              })
-            })
-          })
-
-          listen('canplay', () => {
-            if (cancelled) return
-            bump(2)
-            debugLog('hls', 'native: canplay event')
-          })
-
-          listen('playing', () => {
-            if (cancelled) return
-            debugLog('hls', 'native: playing event')
-            bump(3)
-            setStatus('playing')
-            if (onPlaying) onPlaying()
-
-            // Статистика для нативного HLS
-            if (!statsInterval) {
-              statsInterval = setInterval(() => {
-                if (cancelled || !video) return
-                const stats = {
-                  currentTime: video.currentTime,
-                  buffered: video.buffered.length > 0 ? {
-                    start: video.buffered.start(0),
-                    end: video.buffered.end(video.buffered.length - 1)
-                  } : null,
-                  paused: video.paused,
-                  ended: video.ended,
-                  readyState: video.readyState,
-                  networkState: video.networkState
-                }
-                debugLog('hls', 'native: stats', stats)
-              }, 5000)
-            }
-          })
-
-          listen('waiting', () => {
-            if (cancelled) return
-            debugLog('hls', 'native: waiting (buffering)')
-          })
-
-          listen('stalled', () => {
-            if (cancelled) return
-            debugLog('hls', 'native: stalled')
-          })
-
-          listen('error', async () => {
-            if (cancelled || nativeProbe) return
-            debugLog('hls', 'native: video error', {
-              code: video.error?.code,
-              message: video.error?.message,
-              MEDIA_ERR_ABORTED: video.error?.code === 1,
-              MEDIA_ERR_NETWORK: video.error?.code === 2,
-              MEDIA_ERR_DECODE: video.error?.code === 3,
-              MEDIA_ERR_SRC_NOT_SUPPORTED: video.error?.code === 4,
-              readyState: video.readyState,
-              networkState: video.networkState,
-              videoWidth: video.videoWidth,
-              videoHeight: video.videoHeight,
-              currentTime: video.currentTime
-            })
-            if (onForbidden) {
-              // Native video errors don't expose HTTP status. Inspect only the original
-              // playlist, once per failed attempt, without following redirects.
-              nativeProbe = new AbortController()
-              nativeProbeTimer = setTimeout(() => nativeProbe.abort(), 3000)
-              let forbidden = false
-              try {
-                const response = await fetch(playlistUrl, {
-                  signal: nativeProbe.signal, redirect: 'error', credentials: 'omit', cache: 'no-store',
-                })
-                forbidden = response.status === 403
-              } catch {
-                // An unreadable response is not evidence that the share is forbidden.
-              }
-              if (cancelled) return
-              if (forbidden) {
-                cleanup()
-                onForbidden()
-                return
-              }
-            } else if (DEBUG_LOGGING) diagnoseNativeHls(playlistUrl)
-            fail('Ошибка воспроизведения HLS потока')
-          })
-          video.src = playlistUrl
-          debugLog('hls', 'set video source', { url: playlistUrl })
-        } catch (e) {
-          debugLog('hls', 'native HLS error', {
-            error: e.message,
-            name: e.name,
-            stack: e.stack
-          })
-          fail('Не удалось воспроизвести HLS поток')
-        }
-        return
-      }
-
-      // Нативной поддержки нет - загружаем hls.js динамически
-      debugLog('hls', 'native HLS not supported, loading hls.js dynamically')
-      let Hls
-      try {
-        const hlsModule = await import('hls.js')
-        if (cancelled) return
-        Hls = hlsModule.default
-        debugLog('hls', 'hls.js loaded successfully', { isSupported: Hls.isSupported() })
-      } catch (e) {
-        debugLog('hls', 'failed to load hls.js', { error: e.message })
-        fail('Не удалось загрузить HLS плеер')
-        return
-      }
-
-      // Проверяем поддержку hls.js
-      if (Hls.isSupported()) {
-        debugLog('hls', 'starting player with hls.js', {
-          playlistUrl,
-          hasAuthToken: !!authToken
+    const initFailed = () => fail('Не удалось инициализировать HLS плеер', 'init')
+    async function start(playlistUrl = hlsPlaylistUrl(camId, authToken, base)) {
+      startWatch()
+      const play = () => video.play().catch((error) => {
+        if (error.name !== 'AbortError') report('play-rejected', { errorName: error.name })
+      })
+      listen('ended', () => fail('Трансляция HLS завершилась', 'ended'))
+      if (mode === 'native') {
+        listen('loadedmetadata', () => {
+          bump(1)
+          play()
         })
-        try {
-          debugLog('hls', 'creating hls.js instance with config', {
-            enableWorker: true,
-            lowLatencyMode: true,
-            backBufferLength: 30,
-            maxBufferLength: 30,
-            maxMaxBufferLength: 60
-          })
-
-          const hls = new Hls({
-            enableWorker: true,
-            lowLatencyMode: true,
-            backBufferLength: 30,
-            maxBufferLength: 30,
-            maxMaxBufferLength: 60,
-          })
-          hlsRef.current = hls
-
-          // Задержка = серверное «сейчас» − время захвата кадра, который проигрывается.
-          // Время кадра = timestamp сегмента (из имени) + смещение currentTime внутри сегмента.
-          // Работает только в режиме hls.js: в нативном HLS (Safari/часть Android) нет события смены сегмента.
-          let currentFrag = null
-          ensureServerClock()
-          hls.on(Hls.Events.FRAG_CHANGED, (event, data) => {
-            const f = data?.frag
-            const m = SEGMENT_RE.exec(f?.relurl || f?.url || '')
-            currentFrag = m ? { ts: toEpochSeconds(Number(m[1])), start: f.start } : null
-          })
-          latencyInterval = setInterval(() => {
-            if (cancelled || !onLatencyRef.current) return
-            if (!currentFrag || !hasServerClock() || video.readyState < 2) return
-            const captured = currentFrag.ts + (video.currentTime - currentFrag.start)
-            const latency = Math.max(0, getServerNowSeconds() - captured)
-            onLatencyRef.current(latency <= LATENCY_SANE_MAX_SECONDS ? latency : null)
-          }, 500)
-
-          hls.on(Hls.Events.MANIFEST_PARSED, (event, data) => {
-            if (cancelled) return
-            bump(1)
-            debugLog('hls', 'manifest parsed', {
-              levels: data.levels?.length,
-              firstLevel: data.firstLevel,
-              audioTracks: data.audioTracks?.length,
-              subtitles: data.subtitleTracks?.length
-            })
-            video.play().catch((e) => {
-              debugLog('hls', 'autoplay prevented', { error: e.message, name: e.name })
-            })
-          })
-
-          hls.on(Hls.Events.MEDIA_ATTACHED, () => {
-            if (cancelled) return
-            debugLog('hls', 'media attached to video element')
-          })
-
-          hls.on(Hls.Events.LEVEL_LOADING, (event, data) => {
-            if (cancelled) return
-            debugLog('hls', 'level loading', {
-              level: data.level,
-              url: data.url
-            })
-          })
-
-          hls.on(Hls.Events.LEVEL_LOADED, (event, data) => {
-            if (cancelled) return
-            debugLog('hls', 'level loaded', {
-              level: data.level,
-              details: {
-                live: data.details?.live,
-                targetduration: data.details?.targetduration,
-                totalduration: data.details?.totalduration,
-                fragments: data.details?.fragments?.length
-              }
-            })
-          })
-
-          hls.on(Hls.Events.FRAG_LOADING, (event, data) => {
-            if (cancelled) return
-            debugLog('hls', 'fragment loading', {
-              sn: data.frag?.sn,
-              level: data.frag?.level,
-              url: data.frag?.url
-            })
-          })
-
-          hls.on(Hls.Events.FRAG_LOADED, (event, data) => {
-            if (cancelled) return
-            bump(2)
-            debugLog('hls', 'fragment loaded', {
-              sn: data.frag?.sn,
-              level: data.frag?.level,
-              duration: data.frag?.duration,
-              stats: {
-                loaded: data.stats?.loaded,
-                bwEstimate: data.stats?.bwEstimate
-              }
-            })
-          })
-
-          hls.on(Hls.Events.FRAG_PARSING_DATA, (event, data) => {
-            if (cancelled) return
-            debugLog('hls', 'fragment parsing data', {
-              type: data.type,
-              nb: data.nb,
-              dropped: data.dropped
-            })
-          })
-
-          hls.on(Hls.Events.BUFFER_APPENDING, (event, data) => {
-            if (cancelled) return
-            debugLog('hls', 'buffer appending', {
-              type: data.type,
-              size: data.data?.byteLength
-            })
-          })
-
-          hls.on(Hls.Events.BUFFER_APPENDED, (event, data) => {
-            if (cancelled) return
-            debugLog('hls', 'buffer appended', {
-              timeRanges: data.timeRanges
-            })
-          })
-
-          hls.on(Hls.Events.ERROR, (event, data) => {
-            if (cancelled) return
-            debugLog('hls', 'error event', {
-              type: data.type,
-              details: data.details,
-              fatal: data.fatal,
-              error: data.error?.message,
-              reason: data.reason,
-              response: data.response,
-              url: data.url,
-              context: data.context
-            })
-            // hls.js exposes the HTTP status; native video errors do not. Don't probe the URL again.
-            if (onForbidden && data.type === Hls.ErrorTypes.NETWORK_ERROR &&
-                (data.response?.code ?? data.networkDetails?.status) === 403) {
+        listen('canplay', () => bump(2))
+        listen('error', async () => {
+          if (cancelled || probing) return
+          probing = true
+          const mediaCode = video.error?.code
+          report('native-error', { reason: mediaCode === 4 ? 'MEDIA_ERR_SRC_NOT_SUPPORTED' : 'media' })
+          const inspectBody = mediaCode === 4 || streamErrorDebugEnabled('hls')
+          if (navigator.onLine !== false && (onForbidden || inspectBody || mediaCode === 2)) {
+            const result = await diagnoseNativeHls(playlistUrl, controller.signal, inspectBody)
+            if (cancelled || !result) return
+            report('playlist-probe', result)
+            if (mediaTransportFailure(result)) markMediaServerFailed(base)
+            if (result.status === 403 && onForbidden) {
               cleanup()
               onForbidden()
               return
             }
-            if (data.fatal) {
-              switch (data.type) {
-                case Hls.ErrorTypes.NETWORK_ERROR:
-                  if (isHlsTransportFailure(Hls, data, playlistUrl, base)) markServerFailed(base, 'http')
-                  fail('Ошибка сети при загрузке HLS потока')
-                  break
-                case Hls.ErrorTypes.MEDIA_ERROR:
-                  debugLog('hls', 'fatal media error - trying to recover')
-                  try {
-                    hls.recoverMediaError()
-                    debugLog('hls', 'media error recovery initiated')
-                  } catch (e) {
-                    debugLog('hls', 'media error recovery failed', { error: e.message })
-                    fail('Не удалось воспроизвести HLS поток')
-                  }
-                  break
-                default:
-                  debugLog('hls', 'fatal error - cannot recover', { type: data.type })
-                  fail('Критическая ошибка HLS плеера')
-                  break
-              }
+            if (mediaCode === 4 && result.status === 200 && result.bodyKind === 'playlist') {
+              // Chromium can reject native HLS even when the playlist is readable.
+              // Keep the same endpoint and format. Only the native branch can switch.
+              report('native-fallback', { reason: 'MEDIA_ERR_SRC_NOT_SUPPORTED' })
+              detach()
+              mode = 'hls.js'
+              probing = false
+              currentStage = 0
+              setStage(0)
+              setStatus('connecting')
+              return start(playlistUrl).catch(initFailed)
             }
-          })
-
-          listen('loadstart', () => {
-            if (cancelled) return
-            debugLog('hls', 'video loadstart event')
-          })
-
-          listen('loadedmetadata', () => {
-            if (cancelled) return
-            debugLog('hls', 'video metadata loaded', {
-              duration: video.duration,
-              videoWidth: video.videoWidth,
-              videoHeight: video.videoHeight
-            })
-          })
-
-          listen('canplay', () => {
-            if (cancelled) return
-            debugLog('hls', 'video canplay event')
-          })
-
-          listen('playing', () => {
-            if (cancelled) return
-            debugLog('hls', 'video playing event')
-            bump(3)
-            setStatus('playing')
-            if (onPlaying) onPlaying()
-
-            // Запускаем периодический сбор статистики
-            if (!statsInterval) {
-              statsInterval = setInterval(() => {
-                if (cancelled || !hls || !video) return
-                const stats = {
-                  currentTime: video.currentTime,
-                  buffered: video.buffered.length > 0 ? {
-                    start: video.buffered.start(0),
-                    end: video.buffered.end(video.buffered.length - 1)
-                  } : null,
-                  paused: video.paused,
-                  ended: video.ended,
-                  readyState: video.readyState,
-                  networkState: video.networkState,
-                  hlsStats: {
-                    currentLevel: hls.currentLevel,
-                    loadLevel: hls.loadLevel,
-                    nextLoadLevel: hls.nextLoadLevel,
-                    bufferLength: hls.media?.buffered.length,
-                    latency: hls.latency,
-                    drift: hls.drift
-                  }
-                }
-                debugLog('hls', 'stats', stats)
-              }, 5000)
-            }
-          })
-
-          listen('waiting', () => {
-            if (cancelled) return
-            debugLog('hls', 'video waiting (buffering)')
-          })
-
-          listen('stalled', () => {
-            if (cancelled) return
-            debugLog('hls', 'video stalled')
-          })
-
-          listen('error', (e) => {
-            if (cancelled) return
-            debugLog('hls', 'video error event', {
-              error: video.error?.code,
-              message: video.error?.message
-            })
-          })
-
-          debugLog('hls', 'loading source', { url: playlistUrl })
-          hls.loadSource(playlistUrl)
-          if (!cancelled) hls.attachMedia(video)
-        } catch (e) {
-          debugLog('hls', 'initialization error', {
-            error: e.message,
-            name: e.name,
-            stack: e.stack
-          })
-          fail('Не удалось инициализировать HLS плеер')
-        }
-      } else {
-        debugLog('hls', 'HLS not supported', {
-          hlsJsSupported: false,
-          nativeHlsSupported: video.canPlayType('application/vnd.apple.mpegurl')
+          }
+          fail('Ошибка воспроизведения HLS потока', 'native-error')
         })
-        fail('Браузер не поддерживает HLS')
+        video.src = playlistUrl
+        return
       }
+
+      let Hls
+      try {
+        Hls = (await import('hls.js')).default
+      } catch {
+        fail('Не удалось загрузить HLS плеер', 'import')
+        return
+      }
+      if (cancelled) return
+      if (!Hls.isSupported()) {
+        fail('Браузер не поддерживает HLS', 'unsupported')
+        return
+      }
+      hls = new Hls({
+        enableWorker: true,
+        lowLatencyMode: true,
+        backBufferLength: 30,
+        maxBufferLength: 30,
+        maxMaxBufferLength: 60,
+      })
+
+      // Задержка = серверное «сейчас» − время захвата кадра, который проигрывается.
+      // Время кадра = timestamp сегмента (из имени) + смещение currentTime внутри сегмента.
+      // Работает только в режиме hls.js: в нативном HLS (Safari/часть Android) нет события смены сегмента.
+      let currentFrag = null
+      ensureServerClock()
+      hls.on(Hls.Events.FRAG_CHANGED, (event, data) => {
+        const f = data?.frag
+        const m = SEGMENT_RE.exec(f?.relurl || f?.url || '')
+        currentFrag = m ? { ts: toEpochSeconds(Number(m[1])), start: f.start } : null
+      })
+      latencyInterval = setInterval(() => {
+        if (cancelled || !onLatencyRef.current) return
+        if (!currentFrag || !hasServerClock() || video.readyState < 2) return
+        const captured = currentFrag.ts + (video.currentTime - currentFrag.start)
+        const latency = Math.max(0, getServerNowSeconds() - captured)
+        onLatencyRef.current(latency <= LATENCY_SANE_MAX_SECONDS ? latency : null)
+      }, 500)
+
+      hls.on(Hls.Events.MANIFEST_PARSED, (event, data) => {
+        if (cancelled) return
+        bump(1)
+        debugLog('hls', 'manifest parsed', {
+          levels: data.levels?.length,
+          firstLevel: data.firstLevel,
+          audioTracks: data.audioTracks?.length,
+          subtitles: data.subtitleTracks?.length
+        })
+        play()
+      })
+
+      hls.on(Hls.Events.FRAG_LOADED, (event, data) => {
+        if (cancelled) return
+        bump(2)
+        debugLog('hls', 'fragment loaded', {
+          sn: data.frag?.sn,
+          level: data.frag?.level,
+          duration: data.frag?.duration,
+          stats: {
+            loaded: data.stats?.loaded,
+            bwEstimate: data.stats?.bwEstimate
+          }
+        })
+      })
+
+      hls.on(Hls.Events.ERROR, (event, data) => {
+        if (cancelled) return
+        report('player-error', {
+          type: data.type, details: data.details, fatal: data.fatal,
+          status: data.response?.code ?? data.networkDetails?.status,
+        })
+        // hls.js exposes the HTTP status; native video errors do not. Don't probe the URL again.
+        if (onForbidden && data.type === Hls.ErrorTypes.NETWORK_ERROR &&
+            (data.response?.code ?? data.networkDetails?.status) === 403) {
+          cleanup()
+          onForbidden()
+          return
+        }
+        if (data.fatal) {
+          switch (data.type) {
+            case Hls.ErrorTypes.NETWORK_ERROR:
+              if (isHlsTransportFailure(Hls, data, playlistUrl, base)) markMediaServerFailed(base)
+              fail('Ошибка сети при загрузке HLS потока', 'network')
+              break
+            case Hls.ErrorTypes.MEDIA_ERROR:
+              if (!recovering) {
+                recovering = true
+                try {
+                  hls.recoverMediaError()
+                  return
+                } catch { /* Hand off to the parent retry/fallback policy. */ }
+              }
+              fail('Не удалось воспроизвести HLS поток', 'media')
+              break
+            default:
+              fail('Критическая ошибка HLS плеера', 'fatal')
+          }
+        }
+      })
+      listen('error', () => report('video-error'))
+      hls.loadSource(playlistUrl)
+      if (!cancelled) hls.attachMedia(video)
     }
 
-    debugLog('hls', 'calling start() function')
-    start()
-
+    start().catch(initFailed)
     return cleanup
-  }, [camId, authToken, onError, onPlaying, onForbidden, attempt])
+  }, [camId, authToken, onError, onPlaying, onForbidden])
 
   return (
     <div style={{ position: 'relative', width: '100%', height: '100%' }}>
@@ -569,7 +313,7 @@ export default function HLSPlayer({ camId, authToken, onError, onPlaying, onLate
         finished={status === 'playing'}
         error={status === 'error' ? errorMessage : null}
         failedStage={failedStage}
-        onRetry={retry}
+        onRetry={onRetry}
       />
     </div>
   )

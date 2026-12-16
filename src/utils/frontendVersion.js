@@ -1,4 +1,5 @@
-import { version } from '../../package.json'
+import { version as packageVersion } from '../../package.json'
 
-export const FRONTEND_VERSION = version.trim().replace(/^v+/i, '')
+const buildVersion = import.meta.env.VITE_APP_VERSION?.trim() || packageVersion
+export const FRONTEND_VERSION = buildVersion.replace(/^v+/i, '')
 export const FRONTEND_API_VERSION = `v${FRONTEND_VERSION}`

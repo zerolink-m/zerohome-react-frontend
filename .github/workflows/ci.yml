@@ -18,6 +18,8 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
+      - name: Set frontend version
+        run: node -p "'VITE_APP_VERSION=' + require('./package.json').version" >> "$GITHUB_ENV"
       - name: Run API contract tests
         run: npm run test:api
       - name: Build frontend

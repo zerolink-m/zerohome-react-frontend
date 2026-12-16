@@ -1,7 +1,9 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { hlsArchivePlaylistUrl } from '../../api/streaming'
-import { chooseMediaServer, markServerFailed } from '../../api/endpoints'
+import { chooseMediaServer, markMediaServerFailed } from '../../api/endpoints'
 import { isHlsTransportFailure } from './HLSPlayer'
+import { streamErrorDebug } from '../../utils/streamErrorDebug'
+import { useRecoveryRetry } from '../../hooks/useRecoveryRetry'
 import { getValidAccessToken } from '../../api/client'
 import { formatUnixTs, localInputToUnixTs, unixTsToLocalInput } from '../../utils/format'
 import { colors } from '../../styles/tokens'
@@ -33,6 +35,13 @@ function CloudArchivePlayer({ camId, start, duration }) {
   const videoRef = useRef(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [revision, setRevision] = useState(0)
+  const retry = () => {
+    setLoading(true)
+    setError('')
+    setRevision(value => value + 1)
+  }
+  useRecoveryRetry(error, retry)
 
   useEffect(() => {
     const video = videoRef.current
@@ -95,7 +104,8 @@ function CloudArchivePlayer({ camId, start, duration }) {
           hls.on(Hls.Events.ERROR, (_, data) => {
             if (stopped) return
             if (data.fatal || (!ready && data.details === Hls.ErrorDetails.LEVEL_EMPTY_ERROR)) {
-              if (isHlsTransportFailure(Hls, data, url, base)) markServerFailed(base, 'http')
+              streamErrorDebug('hls', 'archive-error', { camId, type: data.type, details: data.details, status: data.response?.code, fatal: data.fatal })
+              if (isHlsTransportFailure(Hls, data, url, base)) markMediaServerFailed(base)
               fail(archiveErrorMessage(Hls, data))
             }
           })
@@ -113,12 +123,14 @@ function CloudArchivePlayer({ camId, start, duration }) {
     video.addEventListener('error', onMediaError)
     load()
     return stop
-  }, [camId, start, duration])
+  }, [camId, start, duration, revision])
 
   return (
     <div style={{ display: 'grid', gap: 8 }}>
       <p style={hintStyle}>Выбранный интервал: {formatUnixTs(start)} · {duration} сек.</p>
-      {error && <div role="alert" style={{ color: colors.statuses.red.text, lineHeight: 1.5 }}>{error}</div>}
+      {error && <div role="alert" style={{ color: colors.statuses.red.text, lineHeight: 1.5 }}>{error}{' '}
+        <Button small onClick={retry}>Повторить</Button>
+      </div>}
       {!error && (
         <video
           ref={videoRef}

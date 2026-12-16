@@ -1,7 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router'
 import { findDevicePreview } from '../api/snapshots'
-import { getState } from '../api/authStore'
 import { getCam, patchCam, deleteCam, isUfanetCamera } from '../api/cams'
 import { describeApiError } from '../api/client'
 import { useAuth } from '../context/AuthContext'
@@ -24,7 +23,7 @@ import { colors } from '../styles/tokens'
 import { canManageDevice, describeDeviceError } from '../utils/deviceAccess'
 import { formatUnixTs } from '../utils/format'
 import DeviceActivity from '../components/DeviceActivity'
-import { useLoadGate } from '../hooks/useLoadGate'
+import { useDetailRead } from '../hooks/useDetailRead'
 import PageLoader from '../components/PageLoader'
 
 const EMPTY_FORM = {
@@ -66,8 +65,6 @@ function CamDetails({ id, auth: { uid, role, profile } }) {
   const [cam, setCam] = useState(null)
   const current = cam != null
   const displayCam = cam ?? preview
-  const [loading, setLoading] = useState(true)
-  const gate = useLoadGate(loading)
   const [editing, setEditing] = useState(false)
   const [activeTab, setActiveTab] = useState('main')
   const [form, setForm] = useState(EMPTY_FORM)
@@ -83,41 +80,28 @@ function CamDetails({ id, auth: { uid, role, profile } }) {
   const canManage = canShare && !isUfanet
   const hasFullData = current && !!cam && 'username' in cam
 
-  useEffect(() => {
-    let active = true
-    async function load() {
-      try {
-        const data = await getCam(id)
-        if (!active || getState().uid !== uid) return
-        setCam(data)
-        if (!isUfanetCamera(data)) {
-          setForm({
-            name: data.name || '',
-            address: data.address || '',
-            port: data.port ?? '',
-            path: data.path || '',
-            username: data.username ?? '',
-            password: data.password ?? '',
-            control_protocol: data.control_protocol || '',
-            control_address: data.control_address || '',
-            control_port: data.control_port ?? '',
-            control_username: data.control_username || '',
-            control_password: data.control_password || '',
-            notify: data.notify ? 1 : 0,
-          })
-        }
-      } catch (e) {
-        if (!active) return
-        toast.error(describeDeviceError(e, 'Камера не найдена или доступ к ней закрыт.'))
-        navigate('/#cams')
-      } finally {
-        if (active) setLoading(false)
-      }
+  const { gate, retry } = useDetailRead(uid, id, getCam, data => {
+    setCam(data)
+    if (!isUfanetCamera(data)) {
+      setForm({
+        name: data.name || '',
+        address: data.address || '',
+        port: data.port ?? '',
+        path: data.path || '',
+        username: data.username ?? '',
+        password: data.password ?? '',
+        control_protocol: data.control_protocol || '',
+        control_address: data.control_address || '',
+        control_port: data.control_port ?? '',
+        control_username: data.control_username || '',
+        control_password: data.control_password || '',
+        notify: data.notify ? 1 : 0,
+      })
     }
-    load()
-    return () => { active = false }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, uid])
+  }, error => {
+    toast.error(describeDeviceError(error, 'Камера не найдена или доступ к ней закрыт.'))
+    navigate('/#cams')
+  })
 
   async function toggleEnabled() {
     try {
@@ -173,7 +157,7 @@ function CamDetails({ id, auth: { uid, role, profile } }) {
 
   // Сразу показываем безопасные поля ранее загруженной карточки. Серверный
   // getCam обновляет их в фоне; управление доступно лишь после его ответа.
-  if (!displayCam) return <PageLoader gate={gate} />
+  if (!displayCam) return <PageLoader gate={gate} onRetry={retry} />
 
   return (
     <div>
@@ -201,7 +185,7 @@ function CamDetails({ id, auth: { uid, role, profile } }) {
             id: {displayCam.id} · {isUfanet ? 'Уфанет' : displayCam.protocol || '—'}
           </span>
           {current && <DeviceActivity device={cam} camera />}
-          {!current && <div role="status" style={{ fontSize: 12, color: colors.white[4], marginTop: 8 }}>Обновляем сведения о камере…</div>}
+          {gate.error ? <PageLoader compact gate={gate} onRetry={retry} /> : !current && <div role="status" style={{ fontSize: 12, color: colors.white[4], marginTop: 8 }}>Обновляем сведения о камере…</div>}
         </div>
         <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
           <Button onClick={() => navigate('/#cams')}>← к списку</Button>

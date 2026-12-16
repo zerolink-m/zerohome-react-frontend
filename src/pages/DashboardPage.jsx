@@ -17,6 +17,7 @@ import FavoritesSection from '../components/FavoritesSection'
 import FavoriteActionCard from '../components/FavoriteActionCard'
 import PendingInvitations from '../components/PendingInvitations'
 import Button from '../components/Button'
+import { useRecoveryRetry } from '../hooks/useRecoveryRetry'
 import { useDashboardRefreshKey } from '../utils/dashboardRefresh'
 import { orderTiles } from '../utils/tileOrder'
 
@@ -44,6 +45,7 @@ function Dashboard({ uid, refreshKey }) {
   const [layout, setLayout] = useState(() => loadLayoutSnapshot(uid))
   const [layoutError, setLayoutError] = useState(null)
   const [layoutRevision, reloadLayout] = useState(0)
+  useRecoveryRetry(layoutError, () => reloadLayout(value => value + 1))
   const [forceOpen, setForceOpen] = useState(null)
   const scrolledForRef = useRef(null)
 

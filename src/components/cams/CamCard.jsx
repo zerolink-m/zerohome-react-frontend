@@ -6,6 +6,8 @@ import Button from '../Button'
 import Pill from '../Pill'
 import { fetchCameraSnapshot, isUfanetCamera } from '../../api/cams'
 import { getState } from '../../api/authStore'
+import { useRecoveryRetry } from '../../hooks/useRecoveryRetry'
+import { useDashboardRefreshKey } from '../../utils/dashboardRefresh'
 import { sanitizeSnapshot } from '../../api/snapshots'
 
 export default function CamCard({ cam }) {
@@ -19,21 +21,34 @@ export default function CamCard({ cam }) {
   const linkRef = useRef(null)
   const statusId = useId()
   const enabled = Boolean(cam.enabled)
+  const refreshKey = useDashboardRefreshKey()
+  const previousRefresh = useRef(refreshKey)
+  const retryOnRecovery = useRef(false)
+  useRecoveryRetry(imageError && retryOnRecovery.current, () => setAttempt(value => value + 1))
+  useEffect(() => {
+    if (previousRefresh.current !== refreshKey && imageError) setAttempt(value => value + 1)
+    previousRefresh.current = refreshKey
+  }, [refreshKey, imageError])
 
   useEffect(() => {
     const controller = new AbortController()
     let objectUrl = null
+    retryOnRecovery.current = false
     setImageError(null)
     setImageSrc(null)
 
     const fetchSnapshot = async () => {
       try {
-        const blob = await fetchCameraSnapshot(cam.id, controller.signal)
+        const blob = await fetchCameraSnapshot(cam.id, controller.signal, () => {
+          const rect = linkRef.current?.getBoundingClientRect()
+          return rect && rect.bottom > 0 && rect.top < window.innerHeight
+        })
         if (controller.signal.aborted) return
         objectUrl = URL.createObjectURL(blob)
         setImageSrc(objectUrl)
       } catch (error) {
         if (!controller.signal.aborted) {
+          retryOnRecovery.current = error.httpStatus === 0 || error.httpStatus == null
           setImageError([403, 404].includes(error.httpStatus) && error.details != null
             ? 'Снимок недоступен' : 'Не удалось загрузить снимок')
         }

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
+import { useRecoveryRetry } from '../hooks/useRecoveryRetry'
 import { useLocation, useNavigate, useParams } from 'react-router'
 import { findDevicePreview } from '../api/snapshots'
-import { getState } from '../api/authStore'
 import { getSwitch, patchSwitch, deleteSwitch } from '../api/switches'
 import { ApiError, describeApiError } from '../api/client'
 import { CODES } from '../api/codes'
@@ -28,7 +28,7 @@ import { colors } from '../styles/tokens'
 import { canManageDevice, describeDeviceError, supportsSwitchState } from '../utils/deviceAccess'
 import { formatUnixTs } from '../utils/format'
 import DeviceActivity from '../components/DeviceActivity'
-import { useLoadGate } from '../hooks/useLoadGate'
+import { isRecoverableRead, useDetailRead } from '../hooks/useDetailRead'
 import { useSwitchControl } from '../hooks/useSwitchControl'
 import PageLoader from '../components/PageLoader'
 
@@ -68,8 +68,6 @@ function SwitchDetails({ id, uid, role }) {
   const [activity, setActivity] = useState(null)
   const { key: controlKey, commandVersion, isCurrent } = useSwitchControl(id)
   const displaySwitch = switchItem ?? preview
-  const [loading, setLoading] = useState(true)
-  const gate = useLoadGate(loading)
   const [editing, setEditing] = useState(false)
   const [activeTab, setActiveTab] = useState('main')
   const [name, setName] = useState('')
@@ -90,30 +88,26 @@ function SwitchDetails({ id, uid, role }) {
   const canEdit = canManage && !isAuto
   const settingsTabs = isAuto ? TABS.filter(({ key }) => key === 'push-settings' || key === 'share') : TABS
 
-  useEffect(() => {
-    let active = true
-    async function load() {
-      try {
-        const data = await getSwitch(id)
-        if (!active || getState().uid !== uid) return
-        setSwitchItem(data)
-        setName(data.name || '')
-        setNotify(data.notify ? 1 : 0)
-        if ('control_metadata' in data) {
-          setControlMetadata(controlmetaToForm(data.control_protocol, data.control_metadata))
-        }
-      } catch (e) {
-        if (!active) return
-        toast.error(describeDeviceError(e, 'Выключатель не найден или доступ к нему закрыт.'))
-        navigate('/#switches')
-      } finally {
-        if (active) setLoading(false)
-      }
+  const { gate, retry } = useDetailRead(uid, id, getSwitch, data => {
+    setSwitchItem(data)
+    setName(data.name || '')
+    setNotify(data.notify ? 1 : 0)
+    if ('control_metadata' in data) {
+      setControlMetadata(controlmetaToForm(data.control_protocol, data.control_metadata))
     }
-    load()
-    return () => { active = false }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, uid])
+  }, error => {
+    toast.error(describeDeviceError(error, 'Выключатель не найден или доступ к нему закрыт.'))
+    navigate('/#switches')
+  })
+
+  const [activityFailure, setActivityFailure] = useState(null)
+  const [activityAttempt, setActivityAttempt] = useState(0)
+  const retryActivity = () => {
+    setActivityFailure(null)
+    setActivityAttempt(value => value + 1)
+  }
+  const activityFailed = activityFailure && activityFailure.key === controlKey && activityFailure.version === commandVersion
+  useRecoveryRetry(activityFailed, retryActivity)
 
   useEffect(() => {
     if (!commandVersion) return
@@ -122,11 +116,13 @@ function SwitchDetails({ id, uid, role }) {
     getSwitch(id).then(device => {
       if (!active || !isCurrent() || !device || !Object.hasOwn(device, 'last_used')) return
       setActivity({ controlKey, last_used: device.last_used, last_used_by: device.last_used_by })
-    }).catch(() => {
-      // A follow-up read failure does not invalidate a successful command.
+    }).catch(error => {
+      if (active && isCurrent() && isRecoverableRead(error)) {
+        setActivityFailure({ key: controlKey, version: commandVersion })
+      }
     })
     return () => { active = false }
-  }, [commandVersion, controlKey, id, isCurrent])
+  }, [commandVersion, controlKey, id, isCurrent, activityAttempt])
 
   async function toggleEnabled() {
     if (!canEdit) return
@@ -197,12 +193,12 @@ function SwitchDetails({ id, uid, role }) {
         <div style={{ fontSize: 12, color: colors.white[4], marginTop: 8 }}>
           #{id} · {displaySwitch.control_protocol || '—'} · владелец #{displaySwitch.owner}
         </div>
-        <div role="status" style={{ fontSize: 12, color: colors.white[4], marginTop: 12 }}>Обновляем сведения о выключателе…</div>
+        {gate.error ? <PageLoader compact gate={gate} onRetry={retry} /> : <div role="status" style={{ fontSize: 12, color: colors.white[4], marginTop: 12 }}>Обновляем сведения о выключателе…</div>}
       </DashCard>
       <div>Добавлен: {formatUnixTs(displaySwitch.added_at)} · Обновлён: {formatUnixTs(displaySwitch.updated_at)}</div>
     </div>
   )
-  if (gate.busy) return <PageLoader gate={gate} />
+  if (gate.busy) return <PageLoader gate={gate} onRetry={retry} />
   if (!switchItem) return null
 
   const activityDevice = activity?.controlKey === controlKey &&
@@ -228,6 +224,7 @@ function SwitchDetails({ id, uid, role }) {
             id: {switchItem.id} · {isSkud ? 'СКУД Ufanet' : switchItem.control_protocol}
           </span>
           <DeviceActivity device={activityDevice} />
+          {activityFailed && <div role="status">Не удалось обновить активность. <Button small onClick={retryActivity}>Повторить</Button></div>}
         </div>
         <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
           <Button onClick={() => navigate('/#switches')}>← к списку</Button>

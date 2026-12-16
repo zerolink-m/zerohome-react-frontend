@@ -49,7 +49,8 @@ export function useSwitchControl(switchId, shareToken, initialData) {
       pendingState: next,
       stateResult: true,
       isSuccess: result => result?.state === 0 || result?.state === 1,
-      invalidatesState: isDeviceAccessDenied,
+      // A lost response is not confirmation of either the previous or the new state.
+      invalidatesState: error => isDeviceAccessDenied(error) || error?.httpStatus === 0 || error?.httpStatus >= 500,
     })
   }
 

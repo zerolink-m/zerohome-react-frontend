@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { useRecoveryRetry } from '../../hooks/useRecoveryRetry'
 import Button from '../Button'
 import { chooseMediaServer } from '../../api/endpoints'
 
@@ -6,6 +7,8 @@ export default function RecordingVideo({ getSrc, errorMessage = 'Не удало
   const [src, setSrc] = useState(null)
   const [failed, setFailed] = useState(false)
   const baseRef = useRef(null)
+  const position = useRef(0)
+  useRecoveryRetry(failed, () => choose())
 
   function choose(retry = false) {
     const excluded = retry && baseRef.current ? new Set([baseRef.current]) : undefined
@@ -36,6 +39,13 @@ export default function RecordingVideo({ getSrc, errorMessage = 'Не удало
       playsInline
       style={{ display: 'block', width: '100%', maxHeight: '65vh', borderRadius: 14, background: '#000' }}
       src={src}
+      onTimeUpdate={event => {
+        if (event.currentTarget.readyState > 0) position.current = event.currentTarget.currentTime
+      }}
+      onLoadedMetadata={event => {
+        const video = event.currentTarget
+        if (position.current > 0 && position.current < video.duration) video.currentTime = position.current
+      }}
       onError={() => setFailed(true)}
     />
   )

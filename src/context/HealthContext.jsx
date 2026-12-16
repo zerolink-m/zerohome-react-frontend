@@ -14,22 +14,38 @@ export function HealthProvider({ children }) {
     checking: false,
     lastCheckedAt: null,
   })
-  const timerRef = useRef(null)
+  const generation = useRef(0)
 
   const checkNow = useCallback(async () => {
-    setState((s) => ({ ...s, checking: true }))
+    const id = ++generation.current
+    setState(s => ({ ...s, checking: true }))
     try {
       const { version } = await getConfig()
-      setState({ online: true, version, checking: false, lastCheckedAt: Date.now() })
+      if (id === generation.current) setState({ online: true, version, checking: false, lastCheckedAt: Date.now() })
     } catch {
-      setState((s) => ({ ...s, online: false, checking: false, lastCheckedAt: Date.now() }))
+      if (id === generation.current) setState(s => ({ ...s, online: false, checking: false, lastCheckedAt: Date.now() }))
     }
   }, [])
 
   useEffect(() => {
+    const offline = () => {
+      generation.current++
+      setState(s => ({ ...s, online: false, checking: false }))
+    }
+    const recovered = () => {
+      generation.current++
+      setState(s => ({ ...s, online: true, checking: false, lastCheckedAt: Date.now() }))
+    }
+    window.addEventListener('offline', offline)
+    window.addEventListener('zc:network-recovered', recovered)
     checkNow()
-    timerRef.current = setInterval(checkNow, POLL_INTERVAL_MS)
-    return () => clearInterval(timerRef.current)
+    const timer = setInterval(checkNow, POLL_INTERVAL_MS)
+    return () => {
+      generation.current++
+      clearInterval(timer)
+      window.removeEventListener('offline', offline)
+      window.removeEventListener('zc:network-recovered', recovered)
+    }
   }, [checkNow])
 
   useEffect(() => {

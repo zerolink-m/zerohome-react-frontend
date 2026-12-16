@@ -100,18 +100,19 @@ export function createServerPool(config, { now = Date.now, cooldown = config.fai
   const unhealthy = new Map()
   const scores = new Map()
   const stateKey = (address, protocol) => `${protocol} ${address}`
-  const eligible = (protocol, excluded) => config.servers.filter(server =>
+  const available = (address, protocol) => (unhealthy.get(stateKey(address, protocol)) ?? -Infinity) <= now()
+  const eligible = (protocol, excluded, lane) => config.servers.filter(server =>
     server.supported.includes(protocol) && !excluded?.has(server.address) &&
-    (unhealthy.get(stateKey(server.address, protocol)) ?? -Infinity) <= now())
+    available(server.address, protocol) && (lane !== 'media' || available(server.address, 'media')))
 
-  function select(protocol, { exclude, advance = true } = {}) {
-    const candidates = eligible(protocol, exclude)
+  function select(protocol, { exclude, advance = true, lane = 'default' } = {}) {
+    const candidates = eligible(protocol, exclude, lane)
     if (!candidates.length) return null
     const priority = Math.min(...candidates.map(server => server.priority))
     const group = candidates.filter(server => server.priority === priority)
     if (!advance || group.length === 1) return group[0]
     // Smooth weighted RR: keep independent counters for each protocol and group.
-    const groupKey = `${protocol} ${priority}`
+    const groupKey = `${protocol} ${priority} ${lane}`
     let state = scores.get(groupKey)
     if (!state || state.members.length !== group.length || group.some((server, index) => server !== state.members[index])) {
       state = { members: group, values: new Map() }

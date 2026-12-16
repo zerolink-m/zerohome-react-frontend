@@ -4,6 +4,7 @@ import DashCard from '../components/DashCard'
 import SelectField from '../components/SelectField'
 import Button from '../components/Button'
 import { colors } from '../styles/tokens'
+import { useRecoveryRetry } from '../hooks/useRecoveryRetry'
 import { useLoadGate } from '../hooks/useLoadGate'
 import PageLoader from '../components/PageLoader'
 
@@ -31,6 +32,7 @@ export default function StatsPage() {
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState(null)
   const gate = useLoadGate(loading, loadError)
+  useRecoveryRetry(loadError, retry)
   const [period, setPeriod] = useState('24')
   const [requestVersion, setRequestVersion] = useState(0)
   const stats = result?.period === period ? result.stats : null

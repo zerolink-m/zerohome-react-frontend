@@ -1,84 +1,83 @@
-import { debugLog, bytesToHex } from './debugLog'
+// Never expose a playlist, segment URL, API message or raw header to diagnostics.
+// A probe observes a *second* request. It cannot prove what the browser blocked.
+const KNOWN_TYPES = new Set([
+  'application/vnd.apple.mpegurl', 'application/x-mpegurl', 'audio/mpegurl', 'audio/x-mpegurl',
+  'application/json', 'application/problem+json', 'text/html', 'text/plain', 'application/xml',
+  'application/octet-stream', 'video/mp4', 'video/mp2t',
+])
 
-// Диагностика сбоя нативного HLS (iOS/Safari, MEDIA_ERR_DECODE): тянет плейлист и первый
-// сегмент и логирует, что именно приходит с сервера (формат контейнера, кодеки в MPEG-TS).
-// Вызывается только после ошибки и только при VITE_DEBUG_LOGGING=1.
-
-const STREAM_TYPES = {
-  0x01: 'MPEG-1 video', 0x02: 'MPEG-2 video', 0x03: 'MPEG-1 audio', 0x04: 'MPEG-2 audio',
-  0x0f: 'AAC (ADTS)', 0x11: 'AAC (LATM)', 0x1b: 'H.264', 0x24: 'H.265/HEVC',
-  0x06: 'private (возможно G.711/Opus/AC-3)', 0x81: 'AC-3', 0x8a: 'DTS',
+export function mediaContentType(response) {
+  const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()
+  return type ? (KNOWN_TYPES.has(type) ? type : 'other') : 'missing'
 }
 
-function parseTsStreams(bytes) {
-  const packets = Math.floor(bytes.length / 188)
-  let pmtPid = null
-  const streams = []
-  for (let i = 0; i < packets && streams.length === 0; i++) {
-    const o = i * 188
-    if (bytes[o] !== 0x47) continue
-    const pid = ((bytes[o + 1] & 0x1f) << 8) | bytes[o + 2]
-    const start = (bytes[o + 1] & 0x40) !== 0
-    const hasPayload = (bytes[o + 3] & 0x10) !== 0
-    if (!start || !hasPayload) continue
-    let p = o + 4
-    if (bytes[o + 3] & 0x20) p += 1 + bytes[p] // adaptation field
-    p += 1 + bytes[p] // pointer_field
-    const sectionLen = ((bytes[p + 1] & 0x0f) << 8) | bytes[p + 2]
-    const end = p + 3 + sectionLen - 4 // без CRC
-    if (pid === 0 && pmtPid == null) {
-      for (let q = p + 8; q + 4 <= end; q += 4) {
-        const program = (bytes[q] << 8) | bytes[q + 1]
-        if (program !== 0) {
-          pmtPid = ((bytes[q + 2] & 0x1f) << 8) | bytes[q + 3]
-          break
+// Also used for fMP4 error envelopes: never call response.json() on a live stream.
+export async function readMediaError(response, limit = 8192) {
+  const reader = response.body?.getReader()
+  const bytes = new Uint8Array(limit)
+  let size = 0
+  if (reader) {
+    try {
+      let checkedHeader = false
+      while (size < limit) {
+        const { done, value } = await reader.read()
+        if (done || !value.length) break
+        const part = value.subarray(0, limit - size)
+        bytes.set(part, size)
+        size += part.length
+        if (!checkedHeader && size >= 7) {
+          checkedHeader = true
+          if (new TextDecoder().decode(bytes.subarray(0, 7)) === '#EXTM3U') break
         }
       }
-    } else if (pmtPid != null && pid === pmtPid) {
-      const infoLen = ((bytes[p + 10] & 0x0f) << 8) | bytes[p + 11]
-      for (let q = p + 12 + infoLen; q + 5 <= end; ) {
-        const type = bytes[q]
-        streams.push({ stream_type: `0x${type.toString(16)}`, codec: STREAM_TYPES[type] || 'unknown' })
-        q += 5 + (((bytes[q + 3] & 0x0f) << 8) | bytes[q + 4])
-      }
+    } finally {
+      reader.cancel().catch(() => {})
     }
   }
-  return { packets, syncOk: [0, 1, 2].every((n) => bytes[n * 188] === 0x47), streams }
+  const text = new TextDecoder().decode(bytes.subarray(0, size)).trimStart()
+  let bodyKind = text ? 'unknown' : 'empty'
+  let code
+  if (/^#EXTM3U(?:\s|$)/.test(text)) bodyKind = 'playlist'
+  else if (/^<(?:!doctype\s+html|html|head|body)\b/i.test(text)) bodyKind = 'html'
+  else if (text.startsWith('{') || text.startsWith('[')) {
+    bodyKind = 'json'
+    try {
+      const parsed = JSON.parse(text)
+      if (/^\d{1,6}$/.test(String(parsed?.code))) code = String(parsed.code)
+    } catch { /* Partial or malformed JSON. */ }
+  }
+  return { bodyKind, bytes: size, code }
 }
 
-export async function diagnoseNativeHls(playlistUrl) {
+export function mediaTransportFailure({ status, reason, contentType, bodyKind }) {
+  if (!status) return reason === 'unreadable' || reason === 'timeout'
+  return [502, 503, 504].includes(status) && !contentType?.includes('json') && bodyKind !== 'json'
+}
+
+export async function diagnoseNativeHls(playlistUrl, signal, inspectBody) {
+  const controller = new AbortController()
+  const abort = () => controller.abort()
+  if (signal.aborted) return null
+  signal.addEventListener('abort', abort)
+  const timer = setTimeout(abort, 3000)
+  const result = {}
   try {
-    debugLog('hls-diag', 'device', {
-      userAgent: navigator.userAgent,
-      videoElementsOnPage: document.querySelectorAll('video').length,
+    const response = await fetch(playlistUrl, {
+      signal: controller.signal, redirect: 'error', credentials: 'omit', cache: 'no-store',
+      referrerPolicy: 'no-referrer',
     })
-    const plRes = await fetch(playlistUrl)
-    const text = await plRes.text()
-    debugLog('hls-diag', 'playlist', {
-      status: plRes.status,
-      contentType: plRes.headers.get('content-type'),
-      head: text.split('\n').slice(0, 25).join('\n'),
-    })
-    const lines = text.split('\n').map((l) => l.trim())
-    const segLine = lines.find((l) => l && !l.startsWith('#'))
-    if (!segLine) {
-      debugLog('hls-diag', 'в плейлисте нет сегментов')
-      return
+    result.status = response.status
+    result.contentType = mediaContentType(response)
+    // Public shares need an authoritative HTTP 403, not a guess based on video.error.
+    if ((inspectBody || [502, 503, 504].includes(response.status)) && response.status !== 403) {
+      Object.assign(result, await readMediaError(response))
     }
-    const mapLine = lines.find((l) => l.startsWith('#EXT-X-MAP'))
-    const segUrl = new URL(segLine, playlistUrl).toString()
-    const segRes = await fetch(segUrl)
-    const bytes = new Uint8Array(await segRes.arrayBuffer())
-    const info = {
-      status: segRes.status,
-      contentType: segRes.headers.get('content-type'),
-      bytes: bytes.length,
-      firstBytes: bytesToHex(bytes, 0, Math.min(16, bytes.length)),
-      fmp4_init_segment: !!mapLine,
-    }
-    if (bytes[0] === 0x47) info.mpegts = parseTsStreams(bytes)
-    debugLog('hls-diag', 'first segment', info)
-  } catch (e) {
-    debugLog('hls-diag', 'diagnostics failed', { error: e.message })
+  } catch {
+    result.reason = controller.signal.aborted ? 'timeout' : 'unreadable'
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', abort)
+    abort()
   }
+  return signal.aborted ? null : result
 }

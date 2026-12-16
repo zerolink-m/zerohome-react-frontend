@@ -1,4 +1,5 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
+import { useRecoveryRetry } from '../../hooks/useRecoveryRetry'
 import { describeDeviceError, isDeviceAccessDenied } from '../../utils/deviceAccess'
 import { listMotionEvents, deleteMotionEvent } from '../../api/motion'
 import MotionEventPhoto from './MotionEventPhoto'
@@ -28,11 +29,15 @@ export default function MotionEventsList({ camId, canDelete }) {
   const [objectTypeFilter, setObjectTypeFilter] = useState(null)
   const toast = useToast()
 
+  const generation = useRef(0)
+  useRecoveryRetry(loadError, loadEvents)
   useEffect(() => {
     loadEvents()
+    return () => { generation.current++ }
   }, [camId, offset, limit, objectTypeFilter])
 
   async function loadEvents() {
+    const current = ++generation.current
     try {
       setLoading(true)
       setLoadError(null)
@@ -41,16 +46,18 @@ export default function MotionEventsList({ camId, canDelete }) {
         offset,
         object_type: objectTypeFilter
       })
+      if (generation.current !== current) return
       setEvents(data.events)
       setTotal(data.total)
     } catch (err) {
+      if (generation.current !== current) return
       if (isDeviceAccessDenied(err)) {
         setEvents([])
         setTotal(0)
       }
       setLoadError(describeDeviceError(err, 'История движения не найдена или доступ к ней закрыт.'))
     } finally {
-      setLoading(false)
+      if (generation.current === current) setLoading(false)
     }
   }
 

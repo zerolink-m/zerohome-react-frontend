@@ -9,6 +9,7 @@ import { getTileLayout, putTileLayout } from '../api/tileLayout'
 import { describeApiError } from '../api/client'
 import { LIMIT_MAX } from '../api/pagination'
 import { useAuth } from '../context/AuthContext'
+import { useRecoveryRetry } from '../hooks/useRecoveryRetry'
 import { useToast } from '../context/ToastContext'
 import DashCard from '../components/DashCard'
 import Button from '../components/Button'
@@ -34,6 +35,7 @@ function Editor({ uid }) {
   const [drafts, setDrafts] = useState({})
   const [revision, retry] = useState(0)
   const [error, setError] = useState(null)
+  useRecoveryRetry(error && !data, reload)
   const [saveErrors, setSaveErrors] = useState([])
   const [announce, setAnnounce] = useState('')
   const [saving, setSaving] = useState(false)

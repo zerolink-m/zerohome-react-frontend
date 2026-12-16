@@ -5,8 +5,25 @@ import DashCard from './DashCard'
 export default class RouteErrorBoundary extends Component {
   state = { failed: false, pathname: this.props.pathname }
 
-  static getDerivedStateFromError() {
-    return { failed: true }
+  static getDerivedStateFromError(error) {
+    const chunkFailed = /dynamically imported module|loading chunk|importing a module script|module script failed|preload CSS/i.test(error?.message || '')
+    return { failed: true, chunkFailed }
+  }
+
+  componentDidCatch() {
+    if (this.state.chunkFailed && !navigator.onLine) window.addEventListener('online', this.retryChunk, { once: true })
+  }
+
+  retryChunk = () => {
+    if (this.state.failed && this.state.chunkFailed) window.location.reload()
+  }
+
+  componentDidUpdate(previous) {
+    if (previous.pathname !== this.props.pathname) window.removeEventListener('online', this.retryChunk)
+  }
+
+  componentWillUnmount() {
+    window.removeEventListener('online', this.retryChunk)
   }
 
   static getDerivedStateFromProps({ pathname }, state) {

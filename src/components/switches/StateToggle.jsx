@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { useRecoveryRetry } from '../../hooks/useRecoveryRetry'
 import { useSwitchControl } from '../../hooks/useSwitchControl'
 import { ApiError } from '../../api/client'
 import { CODES } from '../../api/codes'
@@ -19,6 +20,7 @@ export default function StateToggle({ switchId, authToken, initialData, large = 
   const state = pendingState ?? stored?.state
   const loadError = readError && describeDeviceError(readError, STATE_DENIED)
   const needsRead = !initialData && !hasRead
+  useRecoveryRetry(readError?.httpStatus === 0 && !loading && !sending, () => read(true))
 
   useEffect(() => {
     if (needsRead && !sending) read()
@@ -30,6 +32,10 @@ export default function StateToggle({ switchId, authToken, initialData, large = 
     if (!outcome || !isCurrent()) return
     const { error, result } = outcome
     if (isDeviceAccessDenied(error)) return // Shown in the shared read error UI.
+    if (error?.httpStatus === 0 || error?.httpStatus >= 500) {
+      toast.warning('Команда не подтверждена. Обновите состояние перед повторной отправкой.')
+      return
+    }
     if (error instanceof ApiError && error.code === CODES.SERVER_ERROR) {
       toast.error('Устройство не отвечает')
     } else if (error) {

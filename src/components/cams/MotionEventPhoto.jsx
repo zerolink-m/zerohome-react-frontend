@@ -7,7 +7,7 @@ export default function MotionEventPhoto({ eventId, alt }) {
   return (
     <PhotoFrame
       key={eventId}
-      load={() => fetchMotionEventPhoto(eventId)}
+      load={signal => fetchMotionEventPhoto(eventId, { signal })}
       alt={alt}
       style={{ width: '100%', height: '100%' }}
     />

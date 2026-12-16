@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { streamUrl, streamAuthHeaders } from '../../api/cams'
-import { chooseMediaServer, markServerFailed } from '../../api/endpoints'
+import { chooseMediaServer, markMediaServerFailed } from '../../api/endpoints'
 import { colors } from '../../styles/tokens'
 import { debugLog, bytesToHex, bytesToAscii } from '../../utils/debugLog'
 import {
@@ -227,7 +227,7 @@ export default function VideoStream({ camId, authToken, children }) {
     }
 
     function markTransportFailure(error) {
-      if (!cancelled && error?.name !== 'AbortError') markServerFailed(base, 'http')
+      if (!cancelled && error?.name !== 'AbortError') markMediaServerFailed(base)
     }
 
     function maybeMarkPlaying() {

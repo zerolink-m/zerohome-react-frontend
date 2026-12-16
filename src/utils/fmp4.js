@@ -121,6 +121,13 @@ function parseTrun(buf, trunBox) {
     firstSampleFlags = readU32(buf, o)
     o += 4
   }
+  // A truncated table must not read across the box boundary. When all sizes
+  // are implicit a tiny trun can still advertise an enormous sample count.
+  const sampleBytes = 4 * [TRUN_SAMPLE_DURATION_PRESENT, TRUN_SAMPLE_SIZE_PRESENT,
+    TRUN_SAMPLE_FLAGS_PRESENT, TRUN_SAMPLE_CTS_PRESENT].filter(flag => flags & flag).length
+  if (!Number.isInteger(sampleCount) || sampleCount > 65536 || o + sampleBytes * sampleCount > trunBox.end) {
+    throw new RangeError('Invalid fMP4 sample table')
+  }
   const samples = []
   for (let i = 0; i < sampleCount; i++) {
     if (flags & TRUN_SAMPLE_DURATION_PRESENT) o += 4
